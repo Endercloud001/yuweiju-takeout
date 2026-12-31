@@ -98,6 +98,13 @@ function failure(uni2, error) {
   uni2.showToast({ title: error && (error.msg || error.message || error.data && error.data.msg) || "\u52A0\u8F7D\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5", icon: "none" });
 }
 
+// src/payment-time.js
+function remainingMs(orderTime, now = Date.now()) {
+  if (typeof orderTime !== "string") return 0;
+  const placed = Date.parse(orderTime.replace(" ", "T") + "+08:00");
+  return Number.isFinite(placed) ? placed + 15 * 60 * 1e3 - now : 0;
+}
+
 // src/historical-image.js
 var fallback = "/static/history-dish-placeholder.png";
 var historical_image_default = {
@@ -153,9 +160,12 @@ var history_default = {
       isEmpty: false,
       loading: false,
       loadingText: "",
+      loadFailed: false,
       requestVersion: 0,
       disposed: false,
-      shown: false
+      shown: false,
+      hidden: false,
+      expiryTimer: null
     };
   },
   onLoad() {
@@ -163,11 +173,16 @@ var history_default = {
     return this.reload();
   },
   onShow() {
+    this.hidden = false;
     if (!this.shown) {
       this.shown = true;
       return;
     }
     return this.reload();
+  },
+  onHide() {
+    this.hidden = true;
+    this.clearExpiry();
   },
   onUnload() {
     this.dispose();
@@ -190,20 +205,41 @@ var history_default = {
     numes(list) {
       return (list || []).reduce((sum, item) => ({ count: sum.count + Number(item.number), total: sum.total + Number(item.number) * Number(item.amount) }), { count: 0, total: 0 });
     },
-    statusWord(status, time) {
-      return tools.statusWord(status, time);
+    statusWord(status, remaining) {
+      if (status === 1) return remaining > 0 ? "\u5F85\u4ED8\u6B3E" : "\u652F\u4ED8\u65F6\u95F4\u5DF2\u5230";
+      return tools.statusWord(status);
     },
     getOvertime(time) {
-      return tools.getOvertime(time);
+      return remainingMs(time);
+    },
+    clearExpiry() {
+      if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
+      this.expiryTimer = null;
+    },
+    scheduleExpiry(requestedAt) {
+      this.clearExpiry();
+      if (this.hidden || this.disposed) return;
+      let next = Infinity;
+      for (const order of this.recentOrdersList) {
+        if (order.status !== 1) continue;
+        const remaining = remainingMs(order.orderTime, requestedAt);
+        if (remaining > 0) next = Math.min(next, remaining);
+      }
+      if (next !== Infinity) {
+        this.expiryTimer = setTimeout(() => this.reload(), Math.max(0, requestedAt + next - Date.now()));
+      }
     },
     dispose() {
       this.disposed = true;
       this.requestVersion++;
+      this.clearExpiry();
       this.showTitle = false;
       if (this.loading) uni.hideLoading();
       this.loading = false;
     },
     reload() {
+      this.clearExpiry();
+      this.loadFailed = false;
       this.resetHistoricalImages();
       this.requestVersion++;
       this.pageInfo = { page: 1, pageSize: 10, total: 0 };
@@ -217,6 +253,7 @@ var history_default = {
       return __async(this, arguments, function* (page = this.pageInfo.page) {
         if (this.disposed || this.loading) return;
         const version = ++this.requestVersion;
+        const requestedAt = Date.now();
         this.loading = true;
         this.loadingType = 1;
         this.loadingText = "\u6570\u636E\u52A0\u8F7D\u4E2D...";
@@ -231,8 +268,10 @@ var history_default = {
           this.isEmpty = true;
           this.loadingType = this.recentOrdersList.length >= this.pageInfo.total || data.records.length === 0 ? 2 : 0;
           this.loadingText = this.loadingType === 2 ? "\u6CA1\u6709\u66F4\u591A\u4E86" : "";
+          this.scheduleExpiry(requestedAt);
         } catch (error) {
           if (!this.disposed && version === this.requestVersion) {
+            this.loadFailed = page === 1;
             this.loadingType = 0;
             this.loadingText = "";
             failure(uni, error);

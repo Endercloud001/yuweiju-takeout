@@ -12,7 +12,8 @@ function harness(page = 'HistoryOrder', options) {
   env.context.setTimeout = (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; };
   env.context.clearTimeout = id => timers.delete(id);
   env.context.module = { exports: {} };
-  env.capture(page === 'HistoryOrder' ? 'pages/historyOrder/historyOrder.js' : 'pages/details/index.js');
+  const routes = { HistoryOrder: 'pages/historyOrder/historyOrder', Details: 'pages/details/index', Pay: 'pages/pay/index' };
+  env.capture(routes[page] + '.js');
   const pageOptions = env.context.module.exports.default;
   function instance(optionsOverride = pageOptions) {
     const vm = env.instance(optionsOverride);

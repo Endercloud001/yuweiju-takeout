@@ -1,4 +1,5 @@
 import { dependencies, accepted, failure } from './legacy.js';
+import { countdown, remainingMs, statusText } from './payment-time.js';
 import historicalImage from './historical-image.js';
 const { store, api, uni, tools, components } = dependencies();
 const emptyOrder = () => ({ orderDetailList: [] });
@@ -7,8 +8,7 @@ export default {
   components: { uniNavBar: components.uniNavBar, uniPopup: components.uniPopup },
   data() {
     return { showDisplay: false, rocallTime: '', textTip: '', showConfirm: false,
-      orderDetailsData: emptyOrder(), timeout: false, isOvertime: false, orderId: null,
-      activeRadio: 0, time: null, isPayment: false, times: null,
+      orderDetailsData: emptyOrder(), timeout: false, orderId: null, times: null,
       requestVersion: 0, disposed: false, shown: false, loading: false, loaded: false, hidden: false };
   },
   computed: {
@@ -39,13 +39,18 @@ export default {
         this.loading = false; uni.hideLoading(); failure(uni, new Error('订单不存在')); return;
       }
       this.loading = true; uni.showLoading({ title: '加载中', mask: true });
+      const requestedAt = Date.now();
       try {
         const data = accepted(await api.getOrderDetail(id));
         if (this.disposed || version !== this.requestVersion) return;
         if (!data || data.id === undefined || String(data.id) !== String(id) || !Array.isArray(data.orderDetailList)) throw new Error('订单不存在');
         this.orderDetailsData = data; this.loaded = true;
         store.commit('initdishListMut', data.orderDetailList);
-        if (data.status === 1) this.runTimeBack(data.orderTime);
+        if (data.status === 1) {
+          // 到期后发起的查询就是这次核对。若仍未付款，等待顾客操作。
+          this.timeout = remainingMs(data.orderTime, requestedAt) <= 0;
+          if (!this.timeout) this.runTimeBack(data.orderTime);
+        }
       } catch (error) {
         if (!this.disposed && version === this.requestVersion) { this.clearDetails(); failure(uni, error); }
       } finally { if (!this.disposed && version === this.requestVersion) { this.loading = false; uni.hideLoading(); } }
@@ -59,7 +64,7 @@ export default {
     async cancel(type, obj) {
       try {
         accepted(await api.cancelOrder(obj.id)); if (this.disposed) return;
-        this.clearTimer(); this.isPayment = true; this.showConfirm = true;
+        this.clearTimer(); this.showConfirm = true;
         this.textTip = '您的订单已取消！'; this.$refs.commonPopup.open(type); this.orderId = obj.id;
       } catch (error) { if (!this.disposed) failure(uni, error); }
     },
@@ -74,18 +79,15 @@ export default {
       } catch (error) { if (!this.disposed) failure(uni, error); }
     },
     statusWord(status) {
-      if ((this.timeout && status === 1) || status === 6) return '订单已取消';
-      return { 2: '等待商户接单', 3: '商家已接单', 4: '订单派送中', 5: '订单已完成' }[status];
+      return status === 1 && this.timeout ? '支付时间已到' : statusText(status);
     },
     runTimeBack(time) {
       this.clearTimer();
-      if (this.disposed || this.hidden || this.orderDetailsData.status !== 1 || typeof time !== 'string') return;
-      const remaining = 15 * 60 * 1000 - (Date.now() - Date.parse(time.replace(/-/g, '/')));
-      if (!Number.isFinite(remaining)) return;
-      if (remaining <= 0) { this.timeout = true; this.cancel('center', this.orderDetailsData); return; }
-      this.timeout = false;
-      this.rocallTime = String(Math.floor(remaining / 60000)).padStart(2, '0') + ':' + String(Math.floor(remaining / 1000) % 60).padStart(2, '0');
-      this.times = setTimeout(() => this.runTimeBack(time), 1000);
+      if (this.disposed || this.hidden || this.orderDetailsData.status !== 1 || this.timeout) return;
+      const remaining = remainingMs(time);
+      if (remaining <= 0) return this.getBaseData(this.orderDetailsData.id);
+      this.rocallTime = countdown(remaining);
+      this.times = setTimeout(() => this.runTimeBack(time), Math.min(remaining, 1000));
     },
     goBack() { uni.redirectTo({ url: '/pages/historyOrder/historyOrder' }); },
     openPopuos(type) { this.$refs.commonPopup.open(type); },
@@ -94,7 +96,10 @@ export default {
     closePopup(type) { this.$refs.phone.close(type); },
     closePopupInfo(type) { this.$refs.commonPopup.close(type); return this.getBaseData(this.orderId); },
     handlePay(id) {
-      store.commit('setOrderData', { orderNumber: this.orderDetailsData.number, orderAmount: this.orderDetailsData.amount, orderTime: this.orderDetailsData.orderTime });
+      const order = this.orderDetailsData;
+      if (!this.loaded || order.id !== id || order.status !== 1 || this.timeout) return;
+      if (remainingMs(order.orderTime) <= 0) return this.getBaseData(id);
+      store.commit('setOrderData', { id, orderNumber: order.number, orderAmount: order.amount, orderTime: order.orderTime });
       uni.redirectTo({ url: '/pages/pay/index?orderId=' + id });
     },
     change() {},

@@ -9,7 +9,7 @@ const repo = path.resolve(root, '..');
 function filesUnder(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
 }
-test('repeat real builds are deterministic and leave all other11 pages/shared assets untouched', async () => {
+test('repeat real builds leave the other ten pages and shared assets untouched', async () => {
   const targets = Object.values(pages).map(page => path.join(root, path.dirname(page.target)) + path.sep);
   const protectedFiles = filesUnder(path.join(root, 'pages')).filter(file => !targets.some(target => file.startsWith(target)))
     .concat(...['common', 'components', 'uni_modules', 'node-modules'].map(dir => filesUnder(path.join(root, dir))))
@@ -18,20 +18,24 @@ test('repeat real builds are deterministic and leave all other11 pages/shared as
   const first = await build(); const second = await build(); assert.deepEqual(first, second);
   for (const [file, bytes] of before) assert.ok(bytes.equals(fs.readFileSync(file)), 'changed ' + path.relative(root, file));
   const registered = JSON.parse(fs.readFileSync(path.join(root, 'app.json'))).pages;
-  assert.equal(registered.filter(page => !Object.values(pages).some(target => target.target === page)).length, 11);
+  assert.equal(registered.filter(page => !Object.values(pages).some(target => target.target === page)).length, 10);
   for (const page of registered) for (const ext of ['js', 'json', 'wxml', 'wxss']) assert.ok(fs.existsSync(path.join(root, page + '.' + ext)));
   for (const [name, files] of Object.entries(first)) assert.deepEqual(Object.keys(files).sort(), ['js', 'json', 'wxml', 'wxss'].map(ext => path.basename(pages[name].target) + '.' + ext).sort());
 });
-test('editing both saved SFCs changes compiled template and real generated page behavior in issue6 scratch', async () => {
-  const scratch = path.join(repo, '.scratch/issue6'); fs.mkdirSync(scratch, { recursive: true });
+test('editing each saved SFC changes its generated template and page behavior', async () => {
+  const scratch = process.env.YUWEIJU_TEST_SCRATCH || path.join(repo, '.scratch/issue6');
+  fs.mkdirSync(scratch, { recursive: true });
   const owned = fs.mkdtempSync(path.join(scratch, 'source-edit-'));
   for (const name of Object.keys(pages)) {
     // Keep relative imports pointing at the real local adapters; only the SFC is varied.
     const source = path.join(owned, name + '.vue');
     const original = fs.readFileSync(path.resolve(__dirname, '../src', name + '.vue'), 'utf8');
-    fs.writeFileSync(source, original.replace('"./' + (name === 'Details' ? 'details' : 'history') + '.js"', JSON.stringify(path.resolve(__dirname, '../src', name === 'Details' ? 'details.js' : 'history.js'))));
+    const local = original.replace(/from ['"](\.\/[\w-]+\.js)['"]/g, (_, file) =>
+      'from ' + JSON.stringify(path.resolve(__dirname, '../src', file)));
+    fs.writeFileSync(source, local);
     const config = { source, outDir: path.join(owned, name) }; const first = await compilePage(name, config);
-    fs.writeFileSync(source, fs.readFileSync(source, 'utf8').replace(pages[name].title, '源码编辑探针').replace('export default page;', 'export default { ...page, data() { return { ...page.data(), textTip: "合成编辑" }; } };'));
+    const label = name === 'Pay' ? '支付剩余时间' : pages[name].title;
+    fs.writeFileSync(source, local.replace(label, '源码编辑探针').replace('export default page;', 'export default { ...page, data() { return { ...page.data(), textTip: "合成编辑" }; } };'));
     const changed = await compilePage(name, config); const stem = path.basename(pages[name].target);
     assert.notEqual(first[stem + '.wxml'], changed[stem + '.wxml']); assert.match(changed[stem + '.wxml'], /源码编辑探针/);
     assert.notEqual(first[stem + '.js'], changed[stem + '.js']);
@@ -47,9 +51,16 @@ test('compiled templates resolve real components/events/refs/static assets and s
     const env = harness(name, { respond: () => ({ code: 1, data: order() }) }); const page = env.instance();
     const config = JSON.parse(output[stem + '.json']); const template = output[stem + '.wxml'];
     for (const target of Object.values(config.usingComponents)) for (const ext of ['js', 'json', 'wxml', 'wxss']) assert.ok(fs.existsSync(path.join(root, target.slice(1) + '.' + ext)));
-    for (const component of Object.values(env.options.components)) { const loaded = await component(); assert.equal(typeof loaded.default, 'object'); }
+    for (const component of Object.values(env.options.components || {})) { const loaded = await component(); assert.equal(typeof loaded.default, 'object'); }
     for (const target of template.matchAll(/src="([^"{]+)"/g)) assert.ok(fs.existsSync(path.resolve(root, path.dirname(pages[name].target), target[1])));
-    assert.match(template, /data-ref="commonPopup"/); assert.match(template, /bind:__l="__l"/);
+    if (name === 'Pay') {
+      assert.equal(config.navigationBarTitleText, '支付订单');
+      assert.equal(config.navigationStyle, undefined);
+      assert.match(template, /handleSave/);
+      assert.match(template, /orderDataInfo\.orderAmount/);
+    } else {
+      assert.match(template, /data-ref="commonPopup"/); assert.match(template, /bind:__l="__l"/);
+    }
     page.$options.render.call(page);
     for (const event of template.matchAll(/data-event-opts="{{(.*?)}}"/g)) {
       const events = vm.runInNewContext('(' + event[1] + ')', { index: 0, tabNumber: 0, y: 0 });
@@ -59,7 +70,7 @@ test('compiled templates resolve real components/events/refs/static assets and s
       await page.getBaseData(974); page.$options.render.call(page);
       assert.match(template, /以订单合计为准/); assert.match(template, /orderDetailsData.amount/); assert.match(template, /orderDetailsData.packAmount/);
       assert.doesNotMatch(template, /配送费.*￥[26]/);
-    } else { assert.match(template, /<empty/); }
+    } else if (name === 'HistoryOrder') { assert.match(template, /<empty/); }
     // Image bindings/error recovery are exercised through actual template events in images.test.cjs.
     page.$destroy();
   }

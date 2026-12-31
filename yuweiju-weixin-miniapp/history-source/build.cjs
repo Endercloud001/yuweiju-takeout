@@ -7,7 +7,8 @@ const pages = {
   HistoryOrder: { target: 'pages/historyOrder/historyOrder', scope: '5cf07246', title: '历史订单',
     components: { 'uni-nav-bar': '/components/uni-nav-bar/uni-nav-bar', 'uni-popup': '/uni_modules/uni-popup/components/uni-popup/uni-popup', empty: '/components/empty/empty' } },
   Details: { target: 'pages/details/index', scope: '54d3589c', title: '订单详情',
-    components: { 'uni-nav-bar': '/components/uni-nav-bar/uni-nav-bar', 'uni-popup': '/uni_modules/uni-popup/components/uni-popup/uni-popup', 'uni-list-item': '/node-modules/@dcloudio/uni-ui/lib/uni-list-item/uni-list-item' } }
+    components: { 'uni-nav-bar': '/components/uni-nav-bar/uni-nav-bar', 'uni-popup': '/uni_modules/uni-popup/components/uni-popup/uni-popup', 'uni-list-item': '/node-modules/@dcloudio/uni-ui/lib/uni-list-item/uni-list-item' } },
+  Pay: { target: 'pages/pay/index', scope: '32f2f1fc', title: '支付订单', nativeNavigation: true, components: {} }
 };
 async function compilePage(name, { source = path.join(__dirname, 'src', name + '.vue'), outDir } = {}) {
   const config = pages[name]; if (!config) throw new Error('Unknown history page');
@@ -23,7 +24,7 @@ async function compilePage(name, { source = path.join(__dirname, 'src', name + '
     `var load = wx.__webpack_require_UNI_MP_PLUGIN__;\n` +
     `var page = load(11).default(module.exports.default, render, staticRenderFns, false, null, '${config.scope}', null, false).exports;\n` +
     `load(1).createPage(page);\n`;
-  const pageConfig = { navigationStyle: 'custom', navigationBarTitleText: config.title, enablePullDownRefresh: false,
+  const pageConfig = { navigationStyle: config.nativeNavigation ? undefined : 'custom', navigationBarTitleText: config.title, enablePullDownRefresh: false,
     navigationBarBackgroundColor: '#333333', usingComponents: config.components };
   const stem = path.basename(config.target);
   const files = { [stem + '.js']: entry, [stem + '.wxml']: result.template + '\n',
@@ -39,5 +40,5 @@ async function build() { const output = {}; for (const name of Object.keys(pages
 module.exports = { compilePage, build, pages };
 if (require.main === module) {
   if (process.argv.length > 2) throw new Error('Build takes no arguments');
-  build().then(() => console.log('Compiled HistoryOrder.vue and Details.vue (eight page files only)')).catch(error => { console.error(error); process.exitCode = 1; });
+  build().then(() => console.log('Compiled HistoryOrder.vue, Details.vue and Pay.vue (twelve page files only)')).catch(error => { console.error(error); process.exitCode = 1; });
 }

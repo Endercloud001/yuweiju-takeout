@@ -67,8 +67,9 @@ test('detail id routing, persisted19 and original images are rendered using real
   assert.equal(page.orderId, '974'); assert.equal(page.orderDetailsData.amount, 19); assert.equal(page.orderDetailsData.packAmount, 1);
   assert.equal(page.orderDataes[0].image, order().orderDetailList[0].image); assert.equal(env.store.state.orderListData.length, 1);
   page.$options.render.call(page); assert.equal(page.$mp.data.$root.l0[0].g0, '18.00');
-  page.handlePay(974); assert.deepEqual(plain(env.store.state.orderData), { orderNumber: 'synthetic-974', orderAmount: 19, orderTime: order().orderTime });
-  assert.equal(env.redirects.at(-1), '/pages/pay/index?orderId=974'); page.goBack(); assert.equal(env.redirects.at(-1), '/pages/historyOrder/historyOrder'); page.$destroy();
+  page.handlePay(974);
+  assert.deepEqual(env.redirects, [], 'a completed order cannot open payment');
+  page.goBack(); assert.equal(env.redirects.at(-1), '/pages/historyOrder/historyOrder'); page.$destroy();
 });
 
 test('detail route missing/invalid id never requests and clears stale store details', async () => {
@@ -104,15 +105,22 @@ test('pending detail results cannot survive route change or destruction', async 
   assert.equal(page.loaded, false); assert.equal(page.loading, false); assert.equal(env.store.state.orderListData.length, 0);
 });
 
-test('countdown replacement, hide/unload/destruction cleanup and expired unpaid cancel use old API', async () => {
-  const data = order(974, 1); data.orderTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
-  const env = harness('Details', { respond: options => options.url.includes('/orderDetail/') ? { code: 1, data } : { code: 1, data: null } });
-  const page = env.instance(); await page.getBaseData(974); assert.equal(env.timers.size, 1); assert.match(page.rocallTime, /^\d\d:\d\d$/);
-  await page.getBaseData(974); assert.equal(env.timers.size, 1); hook(page, 'onHide'); assert.equal(env.timers.size, 0);
-  page.hidden = false; page.runTimeBack(data.orderTime); hook(page, 'onUnload'); assert.equal(env.timers.size, 0); page.$destroy();
-  const expired = env.instance(); expired.orderDetailsData = order(974, 1); expired.runTimeBack(order().orderTime); await flush();
-  assert.equal(expired.timeout, true); assert.equal(env.requests.at(-1).method, 'PUT'); assert.match(env.requests.at(-1).url, /\/cancel\/974$/); assert.equal(env.timers.size, 0); expired.$destroy();
-});
+for (const name of ['HistoryOrder', 'Details']) {
+  test(`${name}: opening an expired unpaid order reads once and never cancels`, async () => {
+    const data = order(974, 1);
+    const env = harness(name, { respond: () => ({
+      code: 1, data: name === 'Details' ? data : { records: [data], total: 1 }
+    }) });
+    const page = env.instance();
+    try {
+      await hook(page, 'onLoad', { orderId: '974' });
+      await hook(page, 'onShow');
+      await flush();
+      assert.deepEqual(env.requests.map(request => request.method), ['GET']);
+      assert.equal(env.timers.size, 0);
+    } finally { page.$destroy(); }
+  });
+}
 
 test('history navigation, reminder reload, transactional reorder and refusal retain behavior', async () => {
   let denied = false;
@@ -141,11 +149,33 @@ test('detail reminder/cancel/refund/phone/reorder actions preserve endpoints, po
   denied = true; const count = env.redirects.length; await page.oneMoreOrder(974); await page.cancel('center', order()); await page.handleReminder('center', 974); assert.equal(env.redirects.length, count); assert.ok(env.toasts.length >= 3); page.$destroy();
 });
 
- test('hidden detail cannot restart a timer from a late successful response; onShow resumes fresh status', async () => {
-  const pending = []; const data = order(974, 1); data.orderTime = new Date().toISOString().replace('T', ' ').slice(0, 19);
-  const env = harness('Details', { respond: () => ({ pending: options => pending.push(options) }) }); const page = env.instance();
-  const first = hook(page, 'onLoad', { orderId: 974 }); hook(page, 'onShow'); hook(page, 'onHide');
-  pending[0].success({ data: { code: 1, data } }); await first; assert.equal(env.timers.size, 0);
-  const refreshed = hook(page, 'onShow'); pending[1].success({ data: { code: 1, data } }); await refreshed;
-  assert.equal(env.timers.size, 1); page.$destroy(); assert.equal(env.timers.size, 0);
-});
+for (const name of ['HistoryOrder', 'Details']) {
+  test(`${name}: late data while hidden cannot restart a timer, show replaces it and unload stops it`, async () => {
+    const pending = [];
+    const row = { ...order(974, 1), orderTime: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ') };
+    const data = name === 'Details' ? row : { records: [row], total: 1 };
+    const env = harness(name, { respond: () => ({ pending: options => pending.push(options) }) });
+    const page = env.instance();
+    async function resolve(request) {
+      pending.shift().success({ data: { code: 1, data: plain(data) } });
+      await request;
+    }
+    try {
+      const first = hook(page, 'onLoad', { orderId: 974 });
+      hook(page, 'onShow'); hook(page, 'onHide');
+      await resolve(first);
+      assert.equal(env.timers.size, 0);
+      await resolve(hook(page, 'onShow'));
+      assert.equal(env.timers.size, 1);
+      await resolve(name === 'Details' ? page.getBaseData(974) : page.reload());
+      assert.equal(env.timers.size, 1);
+      hook(page, 'onHide');
+      assert.equal(env.timers.size, 0);
+      await resolve(hook(page, 'onShow'));
+      assert.equal(env.timers.size, 1);
+      hook(page, 'onUnload');
+      assert.equal(env.timers.size, 0);
+      assert.ok(env.requests.every(request => request.method === 'GET'));
+    } finally { page.$destroy(); }
+  });
+}

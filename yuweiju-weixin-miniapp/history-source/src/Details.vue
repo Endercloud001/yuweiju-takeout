@@ -2,6 +2,9 @@
 <view>
 <uni-nav-bar left-icon="back" leftIcon="arrowleft" title="订单详情" statusBar="true" fixed="true" color="#ffffff" backgroundColor="#333333" @clickLeft="goBack()">
 </uni-nav-bar>
+<view v-if="!loaded&&!loading&&orderId" class="box">
+<button class="new_btn" @tap="getBaseData(orderId)">重新查询</button>
+</view>
 <view v-if="loaded" class="order_content orderDetail">
 <view class="order_content_box" scroll-y="true" scroll-top="0rpx">
 <view class="box">
@@ -10,8 +13,6 @@
 {{statusWord(orderDetailsData.status)}}</view>
 <block v-if="!timeout&&orderDetailsData.status===1">
 <view>
-<view class="tit">
-等待支付</view>
 <view class="time">
 <view class="timeIcon">
 </view>
@@ -23,7 +24,7 @@
 </view>
 </block>
 <view class="againBtn">
-<block v-if="!timeout&&orderDetailsData.status===1||orderDetailsData.status===2||orderDetailsData.status===3||orderDetailsData.status===4">
+<block v-if="orderDetailsData.status===1||orderDetailsData.status===2||orderDetailsData.status===3||orderDetailsData.status===4">
 <button class="new_btn" type="default" @tap="handleCancel('center', orderDetailsData)">
 取消订单</button>
 </block>
@@ -50,7 +51,7 @@
 <view class="box timeTip">
 <view class="icon newIcon">
 </view>
-请在15分钟内完成支付，超时将自动取消。</view>
+请在15分钟内完成支付。</view>
 </block>
 <block v-if="orderDetailsData.status===6&&orderDetailsData.payStatus===2">
 <view class="box timeTip">

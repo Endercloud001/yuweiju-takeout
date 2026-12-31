@@ -1,60 +1,63 @@
-# 历史订单与详情页可编辑源码
+# 历史订单、详情与模拟支付
 
-Issue #6 的独立最小 Vue 源工程，仅恢复 `pages/historyOrder/historyOrder`、`pages/details/index`，不恢复全13页。其他页面、app、common/vendor、组件继续使用已有工程。后端/管理端、接口/schema均不改，管理端履约变更通过用户页面重新显示或刷新原接口获得。
+本包重建 `pages/historyOrder/historyOrder`、`pages/details/index` 和 `pages/pay/index` 三页。管理端接单或派送后，小程序再次显示页面时向后端读取新状态。其他页面的编辑入口见[小程序规范](../../docs/standards/miniapp.md)。
 
 ## 编辑与构建
 
-编辑 [HistoryOrder.vue](src/HistoryOrder.vue) / [Details.vue](src/Details.vue) 的模板和样式，以及 [history.js](src/history.js) / [details.js](src/details.js) 的页面行为。SFC样式保留旧WXSS原文及既有scope选择器，使用WXSS/CSS语法；不依赖Sass。scopeId与normalizer保持原值；新增样式应沿用相应页面类及原scope选择器。不要直接改生成JS/WXML作为业务来源。
+编辑 [HistoryOrder.vue](src/HistoryOrder.vue)、[Details.vue](src/Details.vue)、[Pay.vue](src/Pay.vue) 的模板和样式。对应的页面行为在 [history.js](src/history.js)、[details.js](src/details.js)、[pay.js](src/pay.js)。支付沿用原生导航栏和微信支付单选项。SFC样式保留旧WXSS原文及既有scope选择器，使用WXSS/CSS语法；不依赖Sass。scopeId与normalizer保持原值；新增样式应沿用相应页面类及原scope选择器。不要直接改生成JS/WXML作为业务来源。
 
-Node 22（本轮22.23.3），npm10；依赖使用已合并checkout-source的版本与锁定依赖：uni-template-compiler `2.0.0-22420190823021`、vue-template-compiler `2.6.10`、vue-template-es2015-compiler `1.9.1`、esbuild `0.25.12`。不依赖不可取得的HBuilderX或完整uni CLI。两个npm工程分别安装，不复用跨平台node_modules。
+使用 Node 22.x 和 npm 10。本包与 `checkout-source` 分别安装依赖，避免跨平台复用 `node_modules`。两份锁文件都指定 @dcloudio/uni-template-compiler `2.0.0-22420190823021`、vue-template-compiler `2.6.10`、vue-template-es2015-compiler `1.9.1`、esbuild `0.25.12`。无需 HBuilderX 或完整的 uni CLI。
 
-从仓库根运行以下四组命令；前两组各自从根启动：
+以下命令在 Bash 中从仓库根目录执行。括号内的命令只在各自包目录中运行。PowerShell 步骤见[小程序规范](../../docs/standards/miniapp.md)。
 
 ```sh
-cd yuweiju-weixin-miniapp/history-source && npm ci --no-audit --no-fund && npm run build && npm test
-cd yuweiju-weixin-miniapp/checkout-source && npm ci --no-audit --no-fund && npm run build && npm test
-node --check yuweiju-weixin-miniapp/pages/historyOrder/historyOrder.js && node --check yuweiju-weixin-miniapp/pages/details/index.js
-python3 .agents/skills/yuweiju-afk/scripts/check-doc-links.py --root . yuweiju-weixin-miniapp/history-source/README.md yuweiju-document/execplans/Issue6-history-source-recovery.md
+(cd yuweiju-weixin-miniapp/history-source && npm ci --no-audit --no-fund && npm run build && npm test)
+(cd yuweiju-weixin-miniapp/checkout-source && npm ci --no-audit --no-fund && npm run build && npm test)
+node --check yuweiju-weixin-miniapp/pages/historyOrder/historyOrder.js && node --check yuweiju-weixin-miniapp/pages/details/index.js && node --check yuweiju-weixin-miniapp/pages/pay/index.js
+python3 .agents/skills/yuweiju-afk/scripts/check-doc-links.py --root . yuweiju-weixin-miniapp/history-source/README.md docs/standards/miniapp.md
 ```
 
-[构建器](build.cjs) 每次只写两页各JS/WXML/WXSS/JSON共8个文件。模板由真实uni编译器处理，业务经esbuild打包，Vue render去with后交给旧normalizer。测试以普通字节比较验证重复构建一致及其他11页/共享运行时/组件不变；在项目 `.scratch/issue6` 内修改临时SFC并执行编译后的页面，验证源编辑改变真实模板及行为。没有hash、冻结contract或额外gate。
+[构建器](build.cjs) 每次只写三页的 JS、WXML、WXSS、JSON，共 12 个文件。模板由真实uni编译器处理，业务经esbuild打包，Vue render去with后交给旧normalizer。测试以普通字节比较验证重复构建一致及其他 10 页/共享运行时/组件不变；在项目 `.scratch/issue6` 内修改临时SFC并执行编译后的页面，验证源编辑改变真实模板及行为。没有hash、冻结contract或额外gate。
 
-checkout既有编辑探针默认写 `.scratch/issue5`；本票检查时可先从仓库根执行 `export YUWEIJU_TEST_SCRATCH="$PWD/.scratch/issue6"`，再运行上述命令，使checkout探针也写本票临时目录。该可选环境变量只控制测试临时目录，不改变checkout源码/编译产物。
+结算页的临时副本默认写入 `.scratch/issue5/`。需要统一存放时，在运行命令前从仓库根执行 `export YUWEIJU_TEST_SCRATCH="$PWD/.scratch/issue6"`。该变量同时设置两包测试的临时目录。
 
 ## 兼容性与交互
 
-[局部桥接](src/legacy.js) 复用 [checkout runtime bridge](../checkout-source/src/legacy.js)，从 `wx.__webpack_require_UNI_MP_PLUGIN__` 取得原uni、store、API、组件和工具，不复制/改写vendor。运行必须使用当前小程序app/main/common启动链及已有组件/static，不能把两页拷入空微信工程独立启动。
+[局部桥接](src/legacy.js) 复用 [checkout runtime bridge](../checkout-source/src/legacy.js)，从 `wx.__webpack_require_UNI_MP_PLUGIN__` 取得原uni、store、API、组件和工具，不复制/改写vendor。运行必须使用当前小程序app/main/common启动链及已有组件/static，不能把三页拷入空微信工程独立启动。
 
 公开页面路由、`orderId`、API字段/类型保持。请求继续走原API24/request25，带原store的 `authentication`；页面严格判断 `code === 1`，业务拒绝或网络失败如实提示。订单归属仍由后端确认，页面不以路由参数代替认证。列表分页成功后才推进页码，失败可重试同页；tab使用全部 `''`、待付 `1`、已取消 `6`，刷新/onShow重新加载第一页，防重复追加/旧响应覆盖。空列表用已有Empty组件。
 
-详情加载失败、空响应或拒绝时清空当前详情及原共享明细，隐藏旧金额和操作；有效详情将明细写入旧store保持跨页兼容，但本页展示使用自己的明细，避免购物车改动影响历史详情。保留原支付store与路由、取消/催单弹层、商家电话、先清车再来一单及返回路径。详情倒计时维持15分钟与旧取消接口，刷新只保留一个计时器，hide/unload/destroy清理；迟到请求不得恢复隐藏页计时器或已销毁页面数据。
+详情加载失败、空响应或拒绝时清空当前详情及原共享明细，隐藏旧金额和操作。有效详情将明细写入旧 store 保持跨页兼容，但本页展示使用自己的明细。保留原支付路由、取消和催单弹窗、联系商家入口及返回路径。
 
-## 最终第二轮回归修复（2026-10-11）
+[三页共用的倒计时](src/payment-time.js)按北京时间从下单起算 15 分钟。打开已过期的订单时，首次查询就是本次核对。页面停在倒计时期间，到点再查一次。列表只设一个计时器，等最近一笔到期。隐藏或卸载时清理计时器。
 
-首轮候选 `d030e1d` 的23项history测试和14项checkout测试通过，但宿主独立验证失败：历史SFC把 `orderTime` 字符串直接交给只接受剩余毫秒数的旧 `statusWord`，订单行文案为空；把剩余时间判断写成取反，新订单缺少“去支付”。已恢复旧模板的 `statusWord(item.status,getOvertime(item.orderTime))` 和 `getOvertime(item.orderTime)>0`，旧工具、时间口径与路由不改。
+| 查到的结果 | 顾客看到什么 |
+| --- | --- |
+| 1 且已过期 | 支付时间已到。详情仍可主动取消 |
+| 2 | 等待商户接单。顾客仍可主动取消 |
+| 6 | 订单已取消 |
+| 查询失败 | 点「重新查询」再试，页面不自动重试或发起取消 |
 
-新增 [模板行为测试](tests/template.test.cjs) 编译实际保存的两个SFC，用真实旧Vue/store/API/tools运行VNode模板。订单行单独断言待付款/已取消，不把顶部tab标签当成行文案；覆盖未过期/过期支付按钮、点订单和去支付的详情路由、详情立即支付路由与持久化支付数据、超时取消、取消条件优先级和催单参数、onShow履约刷新、19元与历史图绑定、明细展开。它不依赖生成变量名、快照或hash。修复前有效红测8项中3项失败，修复后扩展为9项全部通过。最终规定四组检查批次全部exit0：history构建测试32/32、checkout构建测试14/14、两页语法和本地文档链接；无skip/cancel。首次checkout测试漏设临时目录变量，保留项目内默认issue5探针后，仅补跑设定本票scratch的checkout测试14/14通过。
+结算或详情把订单 ID、号码、金额和下单时间交给支付页。缺少 ID 或与路由不一致时，按路由重新查本人订单。确认模拟支付用订单号码，成功回到对应订单的成功页。
 
-逐项核对恢复的Details/History模板与 `b303dab` 的旧WXML/render及vendor行为；保留首轮明确的loaded失败防护、onShow刷新与持久化19元金额修复。未发现需要另外修改的同票语义转写错误。原模板的 `paymentTime` 无定义，恢复源留空，不新增字段。官方工具就绪是维护者反馈；本容器没有官方微信编译、截图或宿主最终候选独立复核证据，这些由宿主分别执行。
+历史列表和详情的「再来一单」各只发送一次 `POST /user/order/repetition/{id}`。后端负责在事务中替换购物车，页面不提前清车。收到业务拒绝时保留原购物车，网络超时后需回到首页核对实际状态。个人中心的「最近订单」仍是另一套旧实现，见[后续处理 #86](https://github.com/Endercloud001/yuweiju-takeout/issues/86)。
 
-## 原金额与图片、证据边界
+## 回归测试
 
-列表显示持久化 `amount`，详情显示持久化 `amount` 与已有 `packAmount`；配送费继续#10的“以订单合计为准”。不套新单费用公式，不合成缺失费用。合成旧订单974总额19仍显示19；这不是对原库974的验证。订单明细 `image` URL原样绑定，不更新历史价格/图片，不加入图片fallback或修复下载失败。保存规格A3及ADR0002的图片语义/缺图兜底归授权中的#11。
+[模板行为测试](tests/template.test.cjs) 编译两个 Vue 模板，使用原 Vue、store 和请求模块检查订单行的实际文案、支付按钮、详情路由、取消与催单、再来一单、履约状态刷新和明细展开。旧页面曾把下单时间字符串传给只接收剩余毫秒的 `statusWord`，导致订单行的状态为空。测试应核对具体订单行，不能只匹配顶部标签。
 
-普通测试执行真实生成页、旧Vue/store/API/request，微信IO/定时调度使用隔离合成替身，覆盖分页/tab/空/失败/刷新、身份请求头、业务code拒绝、详情路由/他人拒绝响应/清空、19元与URL保留、销毁及既有导航操作。没有连接原MySQL/Redis、原库driver或外部业务服务；拒绝响应替身不证明真实后端归属，模拟支付也不证明真实收付款。
+[页面行为测试](tests/pages.test.cjs) 使用模拟微信请求和计时器，覆盖分页、切换标签、空列表、失败重试、请求头、详情读取被拒、页面销毁及跨页导航。归属校验再用隔离后端复核。
 
-旧历史JSON与截图已清理，不重跑原库驱动补证。本轮Node构建/测试/语法检查 **不是官方微信编译或视觉证明**。宿主已安装并登录官方微信IDE，必须对精确候选在整个已有小程序中重新编译，保留编译日志及正常图的历史列表/详情截图，实际验分页/tab、返回、支付、取消、催单、再来一单与联系商家。独立验证、官方编译/截图、用户接受均待宿主；本票不宣称图片fallback验收完成。
+[支付页测试](tests/pay.test.cjs)和[模板测试](tests/template.test.cjs)把时间推进到第 15 分整。用微信开发者工具复测时，让另一个客户端在到期前一秒完成模拟支付，三页都应读回状态 2，自动取消请求为 0 次。
 
-完整影响、命令和回退见 [实施方案](../../yuweiju-document/execplans/Issue6-history-source-recovery.md)。维护者可普通revert本票，恢复两页产物和删除本独立源目录；无schema迁移，也不能撤销过去的历史图片覆盖。只产生本地候选commit，不执行push/PR/merge/发布。
+在微信开发者工具编译整个小程序，实际检查分页、返回、模拟支付、取消、催单、再来一单和联系商家。比较历史列表与详情的正常图、缺图和加载失败截图。
 
-## 宿主验收与交付状态（2026-10-11）
+## 历史金额与图片
 
-上文“待宿主验证/待人工接受”描述容器交接时的状态。宿主随后完成官方微信编译、12项SDK交互、8项真实隔离API检查及前后截图核对，维护者明确反馈全部人工验收通过。历史32项与结算14项普通测试全部通过。精确候选与交付源码一致；缺图兜底及真实支付不在本票验收范围。验收服务现已停止，合成卷保留，详见[执行报告](../../docs/issue%236-executing-report.md)。
+列表和详情显示订单保存的 `amount`，详情同时显示已有的 `packAmount`。配送费沿用「以订单合计为准」。测试中的旧订单总额为 19 元，按原值展示，不套用新单公式。
 
-## Issue #12 图片展示兜底
+[历史图片展示逻辑](src/historical-image.js) 保留有效的历史 URL。图片为空或加载失败时，两页统一使用本地 [172 × 172 补位图](../static/history-dish-placeholder.png)。复用原图片框、显示模式与样式，不用当前商品图覆盖历史图片。
 
-[历史图片展示逻辑](src/historical-image.js)仅在模板边界选择展示源：正常历史URL原样显示，null、空字符串、全空白和图片加载error使用两页同一 `/static/history-dish-placeholder.png`。此PNG由已有管理端中性缺图SVG转换为172×172、8-bit素材，文件随小程序提交，无远程下载或当前商品图替代。无需在构建时安装图片转换器；构建仍只写两页八个文件。历史列表和详情现有图片框、mode及样式保持。
+失败状态与明细和原始地址绑定，换行、换地址或刷新时重置。通过事件节点的 `dataset` 忽略迟到的旧图错误，补位图失败时停止重试。展示逻辑不改接口响应、store 明细、历史图片或金额。
 
-失败状态与明细对象和来源绑定，换URL/换行恢复，列表刷新或详情重载清空；error事件使用原渲染节点的dataset忽略迟到旧源事件，兜底自身失败不会重试。API原对象、store明细、持久化图片/19元金额不因展示改变。前述#6“原样绑定且不加fallback”描述原票范围，本节为#12授权增量；图片票编号以当前#12任务输入为准。
-
-[图片行为测试](tests/images.test.cjs)执行保存SFC的真实Vue模板、error处理以及生成uni render，覆盖缺图/历史A/失败/重复error/同URL行隔离/换源迟到事件/换行/刷新及记录不变。管理端两处详情的32px缩略图在原菜名区域内，后端已经读取存储快照无需生产修改；隔离公开四接口和MySQL审计探针验证见[Issue12方案](../../docs/issue12-plan.md)。官方微信编译、真实模拟器/浏览器前后截图及独立人工接受由宿主执行，普通测试不替代这些证据。
+[图片行为测试](tests/images.test.cjs) 在 Vue 模板和生成的微信页面中检查缺图、正常图、重复报错、共用 URL 的两行、迟到错误、刷新与原数据保留。
