@@ -1,6 +1,6 @@
 import { request } from '../http'
 import type { ApiResponse, PageResponse } from '../../types/api'
-import type { DishItem, DishPageQuery, DishSaveBody, DishStatus } from '../../types/dish'
+import type { DishDetail, DishItem, DishPageQuery, DishSaveBody, DishStatus } from '../../types/dish'
 
 export function getDishPage(params: DishPageQuery): Promise<ApiResponse<PageResponse<DishItem>>> {
   return request<PageResponse<DishItem>>({
@@ -34,8 +34,8 @@ export function editDish(payload: DishSaveBody & { id: number }): Promise<ApiRes
   })
 }
 
-export function getDishById(id: number): Promise<ApiResponse<DishItem>> {
-  return request<DishItem>({
+export function getDishById(id: number): Promise<ApiResponse<DishDetail>> {
+  return request<DishDetail>({
     url: `/admin/dish/${id}`,
     method: 'GET',
   })

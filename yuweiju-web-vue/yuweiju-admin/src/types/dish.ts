@@ -22,6 +22,10 @@ export interface DishItem {
   createTime?: string
 }
 
+export interface DishDetail extends DishItem {
+  flavors: DishFlavor[]
+}
+
 export interface DishPageQuery extends PageQuery {
   name?: string
   categoryId?: number
