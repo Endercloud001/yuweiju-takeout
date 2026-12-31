@@ -4,17 +4,18 @@ import HistoricalOrderImage from '../../components/HistoricalOrderImage.vue'
 import { formatRiskLevel } from '../../utils/order-risk'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getOrderDetails, submitOrderRiskFeedback } from '../../api/modules/order'
-import type { OrderDetail } from '../../types/order'
+import { submitOrderRiskFeedback } from '../../api/modules/order'
+import { useOrderDetail } from './useOrderDetail'
 import { formatCurrency, formatDateTime } from '../../utils/format'
 import { getOrderStatusLabel } from '../../utils/constants'
 
 const route = useRoute()
-const detail = ref<OrderDetail | null>(null)
-const loading = ref(false)
+const orderId = computed(() => (route.params.id == null ? null : Number(route.params.id)))
+const { detail, loading, reload } = useOrderDetail(orderId)
 const feedbackLoading = ref(false)
-
-const orderId = computed(() => Number(route.params.id))
+watch(detail, () => {
+  feedbackLoading.value = false
+})
 
 const showDeliveryTime = computed(() => {
   const status = detail.value?.status ?? 0
@@ -49,24 +50,6 @@ const riskDecisionLabel = computed(() => {
   return '待复核'
 })
 
-async function fetchDetail() {
-  if (!Number.isFinite(orderId.value)) {
-    ElMessage.error('订单ID无效')
-    detail.value = null
-    return
-  }
-  loading.value = true
-  try {
-    const res = await getOrderDetails(orderId.value)
-    detail.value = res.data
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : '获取详情失败'
-    ElMessage.error(msg)
-  } finally {
-    loading.value = false
-  }
-}
-
 function handlePrint() {
   window.print()
 }
@@ -83,7 +66,9 @@ function handleExport() {
 }
 
 async function submitFeedback(decision: 'approve' | 'reject' | 'review') {
-  if (!detail.value || feedbackLoading.value) return
+  const order = detail.value
+  if (!order || feedbackLoading.value) return
+  feedbackLoading.value = true
   try {
     const { value } = await ElMessageBox.prompt('可选填写复核说明（可留空）', `提交复核结果：${decision}`, {
       confirmButtonText: '提交',
@@ -91,29 +76,28 @@ async function submitFeedback(decision: 'approve' | 'reject' | 'review') {
       inputPlaceholder: '例如：已核实订单正常',
       inputPattern: /^(.*)$/s,
     })
-    feedbackLoading.value = true
+    if (detail.value !== order) return
     await submitOrderRiskFeedback({
-      orderId: detail.value.id,
+      orderId: order.id,
       decision,
       reason: value?.trim() ? value.trim() : undefined,
     })
+    if (detail.value !== order) return
     ElMessage.success('复核结果已提交')
-    await fetchDetail()
+    await reload()
   } catch (e) {
-    if (e === 'cancel' || e === 'close') return
+    if (detail.value !== order || e === 'cancel' || e === 'close') return
     const msg = e instanceof Error ? e.message : '复核提交失败'
     ElMessage.error(msg)
   } finally {
-    feedbackLoading.value = false
+    if (detail.value === order) feedbackLoading.value = false
   }
 }
-
-watch(orderId, fetchDetail, { immediate: true })
 </script>
 
 <template>
   <div class="order-detail-page" v-loading="loading">
-    <div class="action-bar">
+    <div v-if="detail" class="action-bar">
       <el-button @click="handleExport">导出JSON</el-button>
       <el-button type="primary" @click="handlePrint">打印</el-button>
       <el-button type="success" :loading="feedbackLoading" @click="submitFeedback('approve')">复核通过</el-button>
@@ -202,7 +186,9 @@ watch(orderId, fetchDetail, { immediate: true })
       </section>
     </div>
 
-    <el-empty v-else description="未找到订单详情" />
+    <el-empty v-else-if="!loading" description="未找到订单详情">
+      <el-button @click="reload">重新加载</el-button>
+    </el-empty>
   </div>
 </template>
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { formatRiskLevel } from '../../utils/order-risk'
 import HistoricalOrderImage from '../../components/HistoricalOrderImage.vue'
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -11,9 +11,9 @@ import {
   cancelOrder,
   deliveryOrder,
   completeOrder,
-  getOrderDetails,
 } from '../../api/modules/order'
-import type { OrderListItem, OrderConditionQuery, OrderDetail } from '../../types/order'
+import type { OrderListItem, OrderConditionQuery } from '../../types/order'
+import { useOrderDetail } from './useOrderDetail'
 import { formatCurrency, formatDateTime, toDateTimeString } from '../../utils/format'
 import { getOrderStatusLabel, getOrderStatusTagType } from '../../utils/constants'
 import dividerUrl from '../../assets/reference_images/image29.png?url'
@@ -42,11 +42,15 @@ const loading = ref(false)
 const total = ref(0)
 const records = ref<OrderListItem[]>([])
 
-const dialogVisible = ref(false)
-const detailLoading = ref(false)
-const detail = ref<OrderDetail | null>(null)
-const dialogStatus = ref<number | null>(null)
-const currentRow = ref<OrderListItem | null>(null)
+const dialogId = ref<number | null>(null)
+const { detail, loading: detailLoading, reload } = useOrderDetail(dialogId)
+const dialogStatus = computed(() => detail.value?.status)
+const dialogVisible = computed({
+  get: () => dialogId.value !== null,
+  set: (visible) => {
+    if (!visible) dialogId.value = null
+  },
+})
 const dateRange = ref<[Date | string | number, Date | string | number] | null>(null)
 const router = useRouter()
 const focusedField = ref<'number' | 'phone' | 'dateRange' | 'status' | null>(null)
@@ -105,7 +109,7 @@ function setOperationChoice(id: number, choice: 'cancel' | 'complete' | 'view') 
 async function handleOperationRadio(row: OrderListItem, choice: 'cancel' | 'complete' | 'view') {
   if (choice === 'view') {
     setOperationChoice(row.id, 'view')
-    openDetail(row)
+    dialogId.value = row.id
     return
   }
 
@@ -133,33 +137,41 @@ async function handleOperationRadio(row: OrderListItem, choice: 'cancel' | 'comp
   }
 }
 
+let listRequest = 0
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+  listRequest++
+})
+
 async function fetch() {
+  if (disposed) return
+  const current = ++listRequest
   loading.value = true
+  records.value = []
+  if (query.page === 1) total.value = 0
   try {
-    const res = await getOrderPage(query)
+    const res = await getOrderPage({ ...query })
+    if (current !== listRequest) return
     total.value = res.data.total
+    // 接走筛选结果的最后一单时，原来的末页可能已经不存在。
+    if (query.page > totalPages.value) {
+      query.page = totalPages.value
+      if (total.value) {
+        fetch()
+        return
+      }
+    }
     records.value = res.data.records
   } catch (e) {
+    if (current !== listRequest) return
+    total.value = 0
+    query.page = 1
+    flipIsReset.value = false
     const message = e instanceof Error ? e.message : '获取订单失败'
     ElMessage.error(message)
   } finally {
-    loading.value = false
-  }
-}
-
-async function openDetail(row: OrderListItem) {
-  dialogVisible.value = true
-  detailLoading.value = true
-  dialogStatus.value = row.status
-  currentRow.value = row
-  try {
-    const res = await getOrderDetails(row.id)
-    detail.value = res.data
-  } catch (e) {
-    const message = e instanceof Error ? e.message : '获取详情失败'
-    ElMessage.error(message)
-  } finally {
-    detailLoading.value = false
+    if (current === listRequest) loading.value = false
   }
 }
 
@@ -216,78 +228,40 @@ function isMessageBoxCancel(e: unknown) {
   return e === 'cancel' || e === 'close'
 }
 
-async function handleConfirm(row: OrderListItem) {
-  if (actionLoading[row.id]) return
-  lock(row.id)
-  const prev = row.status
+const dialogBusy = computed(() => !!detail.value && !!actionLoading[detail.value.id])
+
+async function submitDialogAction(action: '接单' | '拒单' | '派送') {
+  const order = detail.value
+  if (!order || dialogBusy.value || order.status !== (action === '派送' ? 3 : 2)) return
+
+  lock(order.id)
   try {
-    row.status = 3
-    await confirmOrder(row.id)
-    ElMessage.success('已接单')
-    fetch()
-  } catch (e) {
-    row.status = prev
-    throw e
-  } finally {
-    unlock(row.id)
-  }
-}
-async function handleReject(row: OrderListItem) {
-  if (actionLoading[row.id]) return false
-  try {
-    lock(row.id)
-    const { value } = await ElMessageBox.prompt('请输入拒单原因', '提示', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
-      inputPattern: /.+/,
-      inputErrorMessage: '原因不能为空',
-    })
-    const prev = row.status
-    row.status = 6
-    try {
-      await rejectOrder(row.id, value)
-    } catch (e) {
-      row.status = prev
-      throw e
+    if (action === '拒单') {
+      const { value } = await ElMessageBox.prompt('请输入拒单原因', '提示', {
+        confirmButtonText: '确定',
+        cancelButtonText: '取消',
+        inputPattern: /.+/,
+        inputErrorMessage: '原因不能为空',
+      })
+      if (detail.value !== order) return
+      await rejectOrder(order.id, value)
+    } else if (action === '接单') {
+      await confirmOrder(order.id)
+    } else {
+      await deliveryOrder(order.id)
     }
-    ElMessage.success('已拒单')
+    if (detail.value !== order) return
+    ElMessage.success(`已${action}`)
+    dialogVisible.value = false
     fetch()
-    return true
   } catch (e) {
-    if (isMessageBoxCancel(e)) return false
-    const message = e instanceof Error ? e.message : '拒单失败'
-    ElMessage.error(message)
-    return false
+    if (detail.value !== order || isMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : `${action}失败`)
   } finally {
-    unlock(row.id)
+    unlock(order.id)
   }
 }
 
-async function dialogConfirm() {
-  if (!currentRow.value) return
-  try {
-    await handleConfirm(currentRow.value)
-    dialogVisible.value = false
-  } catch (e) {
-    const message = e instanceof Error ? e.message : '接单失败'
-    ElMessage.error(message)
-  }
-}
-async function dialogReject() {
-  if (!currentRow.value) return
-  const ok = await handleReject(currentRow.value)
-  if (ok) dialogVisible.value = false
-}
-async function dialogDelivery() {
-  if (!currentRow.value) return
-  try {
-    await handleDelivery(currentRow.value)
-    dialogVisible.value = false
-  } catch (e) {
-    const message = e instanceof Error ? e.message : '派送失败'
-    ElMessage.error(message)
-  }
-}
 async function handleCancel(row: OrderListItem) {
   if (actionLoading[row.id]) return
   try {
@@ -298,6 +272,7 @@ async function handleCancel(row: OrderListItem) {
       inputPattern: /.+/,
       inputErrorMessage: '原因不能为空',
     })
+    if (disposed) return
     const prev = row.status
     row.status = 6
     try {
@@ -306,28 +281,13 @@ async function handleCancel(row: OrderListItem) {
       row.status = prev
       throw e
     }
+    if (disposed) return
     ElMessage.success('已取消')
     fetch()
   } catch (e) {
-    if (isMessageBoxCancel(e)) return
+    if (disposed || isMessageBoxCancel(e)) return
     const message = e instanceof Error ? e.message : '取消失败'
     ElMessage.error(message)
-  } finally {
-    unlock(row.id)
-  }
-}
-async function handleDelivery(row: OrderListItem) {
-  if (actionLoading[row.id]) return
-  lock(row.id)
-  const prev = row.status
-  try {
-    row.status = 4
-    await deliveryOrder(row.id)
-    ElMessage.success('已派送')
-    fetch()
-  } catch (e) {
-    row.status = prev
-    throw e
   } finally {
     unlock(row.id)
   }
@@ -339,11 +299,12 @@ async function handleComplete(row: OrderListItem) {
   try {
     row.status = 5
     await completeOrder(row.id)
+    if (disposed) return
     ElMessage.success('已完成')
     fetch()
   } catch (e) {
     row.status = prev
-    throw e
+    if (!disposed) ElMessage.error(e instanceof Error ? e.message : '完成订单失败')
   } finally {
     unlock(row.id)
   }
@@ -610,7 +571,7 @@ onMounted(fetch)
       </div>
     </div>
 
-    <el-dialog v-model="dialogVisible" width="72%" class="order-info-dialog" :show-close="false">
+    <el-dialog v-model="dialogVisible" width="72%" @close="dialogVisible = false" class="order-info-dialog" :show-close="false">
       <template #header>
         <!-- 顶栏：深红色背景 + 花纹 + 方形角饰 + 标题 + 状态 + 关闭 -->
         <div class="order-info-topbar">
@@ -628,31 +589,14 @@ onMounted(fetch)
 
       <!-- 浮动操作按钮（悬浮在右下角，位于顶栏之上） -->
       <div class="dialog-actions">
-        <el-button type="primary" plain @click="gotoDetailPage">打开详情页</el-button>
-        <el-button
-          v-if="dialogStatus === 3"
-          type="primary"
-          :loading="!!(currentRow && currentRow.id && actionLoading[currentRow.id])"
-          :disabled="!!(currentRow && currentRow.id && actionLoading[currentRow.id])"
-          @click="dialogDelivery"
-          >派送</el-button
-        >
-        <el-button
-          v-if="dialogStatus === 2"
-          type="primary"
-          :loading="!!(currentRow && currentRow.id && actionLoading[currentRow.id])"
-          :disabled="!!(currentRow && currentRow.id && actionLoading[currentRow.id])"
-          @click="dialogConfirm"
-          >接单</el-button
-        >
-        <el-button
-          v-if="dialogStatus === 2"
-          type="danger"
-          :loading="!!(currentRow && currentRow.id && actionLoading[currentRow.id])"
-          :disabled="!!(currentRow && currentRow.id && actionLoading[currentRow.id])"
-          @click="dialogReject"
-          >拒单</el-button
-        >
+        <el-button v-if="detail" type="primary" plain @click="gotoDetailPage">打开详情页</el-button>
+        <el-button v-if="dialogStatus === 3" type="primary" :loading="dialogBusy" @click="submitDialogAction('派送')">
+          派送
+        </el-button>
+        <template v-if="dialogStatus === 2">
+          <el-button type="primary" :loading="dialogBusy" @click="submitDialogAction('接单')">接单</el-button>
+          <el-button type="danger" :loading="dialogBusy" @click="submitDialogAction('拒单')">拒单</el-button>
+        </template>
         <el-button @click="dialogVisible = false">关闭</el-button>
       </div>
 
@@ -746,6 +690,9 @@ onMounted(fetch)
             </section>
 
           </div>
+          <el-empty v-else-if="!detailLoading" description="未找到订单详情">
+            <el-button @click="reload">重新加载</el-button>
+          </el-empty>
         </el-scrollbar>
 
         <!-- 底部花纹 -->
