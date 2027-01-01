@@ -1,15 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import Cookies from 'js-cookie'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules, UploadProps } from 'element-plus'
 import { apiBase } from '../../api/http'
 import { getCategoryList } from '../../api/modules/category'
 import { addDish, editDish, getDishById } from '../../api/modules/dish'
 import DefaultImagePicker from '../../components/default-image-picker.vue'
 import type { CategoryItem } from '../../types/category'
-import type { DishFlavor, DishSaveBody } from '../../types/dish'
+import type { DishDetail, DishFlavor, DishSaveBody } from '../../types/dish'
 import type { DefaultImageItem } from '../../types/common'
 import ornamentUrl from '../../assets/reference_images/顶部和底部花纹图片.png?url'
 import topSquareUrl from '../../assets/reference_images/方形花纹_透明.png?url'
@@ -40,7 +40,7 @@ interface DishFormModel {
   description: string
 }
 
-const form = reactive<DishFormModel>({
+const emptyForm = (): DishFormModel => ({
   name: '',
   categoryId: null,
   price: '',
@@ -48,7 +48,10 @@ const form = reactive<DishFormModel>({
   description: '',
 })
 
-const flavorDrafts = ref<Array<{ name: string; value: string }>>([])
+const form = reactive(emptyForm())
+const detail = shallowRef<DishDetail | null>(null)
+const flavorDrafts = ref<Array<{ name: string; value: string; original?: DishFlavor }>>([])
+const canSave = computed(() => !loading.value && !saving.value && (!dishId.value || detail.value?.id === dishId.value))
 
 const rules: FormRules<DishFormModel> = {
   name: [{ required: true, message: '请输入菜品名称', trigger: 'blur' }],
@@ -131,88 +134,67 @@ function removeFlavorRow(index: number) {
   flavorDrafts.value = flavorDrafts.value.filter((_, i) => i !== index)
 }
 
-function isValidFlavorValueText(value: string) {
-  if (value.includes('，')) return false
-  const parts = value
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
-  if (parts.length === 0) return false
-  if (parts.some((p) => p.includes(','))) return false
-  const normalized = parts.join(',')
-  return /^([^,]+)(,[^,]+)*$/.test(normalized)
-}
-
-async function buildFlavorsOrAlert(): Promise<DishFlavor[] | null> {
-  const active = flavorDrafts.value
-    .map((r) => ({ name: r.name.trim(), value: r.value.trim() }))
-    .filter((r) => r.name.length > 0 || r.value.length > 0)
-
-  if (active.length === 0) return []
-
-  for (const row of active) {
-    if (!row.name || !row.value) {
-      await ElMessageBox.alert('口味数据异常！', '提示', { confirmButtonText: '确定' })
-      return null
+function editedFlavorValue(input: string) {
+  const value = input.trim()
+  if (value.startsWith('[')) {
+    let options: unknown
+    try {
+      options = JSON.parse(value)
+    } catch {
+      throw new Error('口味数组格式有误，请检查引号和逗号')
     }
-    if (row.name.length > 4) {
-      await ElMessageBox.alert('口味数据异常！', '提示', { confirmButtonText: '确定' })
-      return null
+    if (!Array.isArray(options) || !options.length || options.some((item) => typeof item !== 'string' || !item.trim())) {
+      throw new Error('口味数组中每一项都要填写文字')
     }
-    if (!isValidFlavorValueText(row.value)) {
-      await ElMessageBox.alert('口味数据异常！', '提示', { confirmButtonText: '确定' })
-      return null
-    }
+    return input
   }
 
-  return active.map((r) => ({
-    name: r.name,
-    value: r.value
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0)
-      .join(','),
-  }))
+  if (value.includes('，')) throw new Error('不同口味请用英文逗号分隔')
+  const parts = value.split(',').map((part) => part.trim()).filter(Boolean)
+  if (!parts.length) throw new Error('请填写口味细则，移除整组请点删除')
+  return parts.join(',')
+}
+
+function buildFlavors() {
+  const flavors: DishFlavor[] = []
+  for (const row of flavorDrafts.value) {
+    const { original } = row
+    if (!original && !row.name.trim() && !row.value.trim()) continue
+
+    // 旧口味可能是 JSON 或含中文逗号。只整理用户改过的字段。
+    if (!row.name.trim()) throw new Error('请填写口味名称，移除整组请点删除')
+    const name = row.name === original?.name ? row.name : row.name.trim()
+    if (row.name !== original?.name && name.length > 4) throw new Error('口味名称最多 4 个字')
+    const value = row.value === original?.value ? row.value : editedFlavorValue(row.value)
+    flavors.push({ name, value })
+  }
+  return flavors
 }
 
 async function submit() {
-  if (saving.value) return
-  const elForm = formRef.value
-  if (!elForm) return
-  try {
-    const valid = await elForm.validate()
-    if (!valid) return
-  } catch {
-    return
-  }
-
+  if (!canSave.value || !formRef.value) return
+  const id = dishId.value
   saving.value = true
   try {
-    const flavors = await buildFlavorsOrAlert()
-    if (!flavors) return
-    const priceNumber = Number(form.price.trim())
-
+    const valid = await formRef.value.validate().catch(() => false)
+    if (!valid || id !== dishId.value) return
+    const flavors = buildFlavors()
     const payload: DishSaveBody = {
       name: form.name.trim(),
       categoryId: form.categoryId ?? 0,
-      price: priceNumber,
+      price: Number(form.price.trim()),
       image: form.image || undefined,
-      description: form.description?.trim() || undefined,
-      flavors: flavors.length ? flavors : undefined,
+      description: form.description.trim() || undefined,
+      flavors: flavors.length || detail.value?.flavors.length ? flavors : undefined,
     }
+    if (id) await editDish({ ...payload, id })
+    else await addDish(payload)
 
-    if (dishId.value) {
-      await editDish({ ...payload, id: dishId.value })
-      ElMessage.success('保存成功')
-    } else {
-      await addDish(payload)
-      ElMessage.success('保存成功')
-    }
-
+    if (id !== dishId.value) return
+    ElMessage.success('保存成功')
     gotoList()
   } catch (e) {
-    const message = e instanceof Error ? e.message : '保存失败'
-    ElMessage.error(message)
+    if (id === dishId.value) ElMessage.error(e instanceof Error ? e.message : '保存失败')
   } finally {
     saving.value = false
   }
@@ -227,28 +209,41 @@ async function fetchCategories() {
   }
 }
 
+let detailRequest = 0
 async function fetchDetail() {
-  if (!dishId.value) return
-  loading.value = true
+  const request = ++detailRequest
+  const id = dishId.value
+  detail.value = null
+  flavorDrafts.value = []
+  Object.assign(form, emptyForm())
+  loading.value = !!id
+  if (!id) return
   try {
-    const res = await getDishById(dishId.value)
-    form.name = res.data.name
-    form.categoryId = res.data.categoryId
-    form.price = String(res.data.price ?? '')
-    form.image = res.data.image ?? ''
-    form.description = res.data.description ?? ''
-    flavorDrafts.value = []
+    const { data } = await getDishById(id)
+    if (request !== detailRequest) return
+    if (data?.id !== id || !Array.isArray(data.flavors)) throw new Error('菜品详情不完整，请重新加载')
+    flavorDrafts.value = data.flavors.map((original) => ({
+      name: original.name ?? '',
+      value: original.value ?? '',
+      original,
+    }))
+    form.name = data.name
+    form.categoryId = data.categoryId
+    form.price = String(data.price ?? '')
+    form.image = data.image ?? ''
+    form.description = data.description ?? ''
+    detail.value = data
   } catch (e) {
-    const message = e instanceof Error ? e.message : '获取详情失败'
-    ElMessage.error(message)
+    if (request === detailRequest) ElMessage.error(e instanceof Error ? e.message : '获取详情失败')
   } finally {
-    loading.value = false
+    if (request === detailRequest) loading.value = false
   }
 }
 
-onMounted(() => {
-  fetchCategories()
-  fetchDetail()
+onMounted(fetchCategories)
+watch(dishId, fetchDetail, { immediate: true })
+onBeforeUnmount(() => {
+  detailRequest++
 })
 </script>
 
@@ -259,7 +254,7 @@ onMounted(() => {
         <div class="topbar-square topbar-square-left"></div>
         <div class="topbar-square topbar-square-right"></div>
         <div class="topbar-left">
-          <div class="topbar-title">余味居·新增菜品</div>
+          <div class="topbar-title">余味居·{{ dishId ? '编辑' : '新增' }}菜品</div>
         </div>
         <div class="topbar-right">
           <span class="topbar-status-text">文火慢炖，着急不得</span>
@@ -361,7 +356,10 @@ onMounted(() => {
 
                 <div class="form-actions">
                   <button class="action-btn is-ghost" type="button" :disabled="saving" @click="gotoList">取消</button>
-                  <button class="action-btn is-primary" type="button" :disabled="saving" :class="{ 'is-loading': saving }" @click="submit">
+                  <button v-if="dishId && !loading && !detail" type="button" class="action-btn is-ghost retry-detail" @click="fetchDetail">
+                    重新加载
+                  </button>
+                  <button class="action-btn is-primary" type="button" :disabled="!canSave" :class="{ 'is-loading': saving }" @click="submit">
                     <span class="btn-spinner" aria-hidden="true"></span>
                     <span class="btn-text">保存</span>
                   </button>
