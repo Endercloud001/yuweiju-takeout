@@ -8,7 +8,7 @@
             <view v-else>{{statusLabel}}</view>
           </view>
           <view v-if="status" class="money">￥<text>{{orderDataInfo.orderAmount}}</text></view>
-          <view v-if="status">{{'苍穹餐厅-'+orderDataInfo.orderNumber}}</view>
+          <view v-if="status">{{'余味居 · '+orderDataInfo.orderNumber}}</view>
         </view>
       </view>
     </view>
@@ -20,7 +20,7 @@
               <view class="uni-list-item__container">
                 <view class="uni-list-item__content">
                   <icon class="wechatIcon"></icon>
-                  <text class="uni-list-item__content-title">微信支付</text>
+                  <text class="uni-list-item__content-title">微信模拟支付</text>
                 </view>
                 <view class="uni-list-item__extra">
                   <radio class="radioIcon" value="微信支付" color="#6E1D20" :checked="true" />

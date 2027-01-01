@@ -6,13 +6,21 @@ function harness(page = 'HistoryOrder', options) {
   env.wx.hideLoading = () => loading.push('hide');
   env.wx.stopPullDownRefresh = options => { loading.push('refresh-stop'); options.success && options.success({ errMsg: 'stopPullDownRefresh:ok' }); };
   env.wx.navigateBack = options => { navigation.push(options.delta); options.success && options.success({ errMsg: 'navigateBack:ok' }); };
+  env.wx.navigateTo = options => { env.redirects.push(options.url); options.success && options.success({ errMsg: 'navigateTo:ok' }); };
   env.wx.makePhoneCall = options => { phones.push(options.phoneNumber); options.success && options.success({ errMsg: 'makePhoneCall:ok' }); };
-  env.context.getCurrentPages = () => [{ route: 'pages/index/index' }, { route: 'pages/my/my' }, { route: 'pages/historyOrder/historyOrder' }];
+  env.context.getCurrentPages = () => {
+    const stack = [{ route: 'pages/index/index' }, { route: 'pages/my/my' }];
+    if (page !== 'My') stack.push({ route: 'pages/historyOrder/historyOrder' });
+    return stack;
+  };
   // Only timer scheduling/WeChat IO is replaced; Vue/API/request/store are actual artifacts.
   env.context.setTimeout = (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; };
   env.context.clearTimeout = id => timers.delete(id);
   env.context.module = { exports: {} };
-  const routes = { HistoryOrder: 'pages/historyOrder/historyOrder', Details: 'pages/details/index', Pay: 'pages/pay/index' };
+  const routes = {
+    HistoryOrder: 'pages/historyOrder/historyOrder', Details: 'pages/details/index',
+    Pay: 'pages/pay/index', Success: 'pages/success/index', My: 'pages/my/my'
+  };
   env.capture(routes[page] + '.js');
   const pageOptions = env.context.module.exports.default;
   function instance(optionsOverride = pageOptions) {
