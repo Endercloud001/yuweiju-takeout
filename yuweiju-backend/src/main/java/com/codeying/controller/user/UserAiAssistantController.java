@@ -85,9 +85,6 @@ public class UserAiAssistantController {
         if (userId == null) {
             return ApiResult.unauthorized("未登录");
         }
-        if (!aiAssistantApplicationService.isUserSession(userId, query.getSessionId())) {
-            return ApiResult.forbidden("无权限");
-        }
         List<AiAssistantMessageVO> list = aiAssistantApplicationService.listUserMessages(
                 userId, query.getSessionId(),
                 query.getBeforeId(),

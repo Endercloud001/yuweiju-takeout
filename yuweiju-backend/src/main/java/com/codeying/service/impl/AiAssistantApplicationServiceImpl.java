@@ -10,10 +10,12 @@ import com.codeying.entity.DishFlavor;
 import com.codeying.entity.OrderDetail;
 import com.codeying.entity.Orders;
 import com.codeying.entity.User;
+import com.codeying.exception.BusinessException;
 import com.codeying.mapper.AddressBookMapper;
 import com.codeying.service.AiAssistantApplicationService;
 import com.codeying.mapper.AiAssistantMessageMapper;
 import com.codeying.mapper.AiAssistantSessionMapper;
+import com.codeying.properties.AiChatOptions;
 import com.codeying.service.AiModelService;
 import com.codeying.service.AiWeatherService;
 import com.codeying.service.AnalysisApplicationService;
@@ -27,16 +29,20 @@ import com.codeying.mapper.UserMapper;
 import com.codeying.vo.admin.analysis.DishHeatPredictionVO;
 import com.codeying.vo.admin.ai_assistant.AiAssistantSessionSummaryVO;
 import com.codeying.vo.common.ai_assistant.AiAssistantDishCardVO;
+import com.codeying.vo.common.ai_assistant.AiAssistantDishCardVO.FlavorGroup;
 import com.codeying.vo.common.ai_assistant.AiAssistantMessageVO;
 import com.codeying.vo.common.ai_assistant.AiAssistantSendReplyVO;
 import com.codeying.vo.user.ai_assistant.AiAssistantSessionVO;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
@@ -49,6 +55,7 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -79,8 +86,15 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
     private static final int DEFAULT_LIMIT = 50;
     private static final int MAX_LIMIT = 200;
     private static final int CANDIDATE_LIMIT = 10;
+    private static final int MESSAGE_LIMIT = 2000;
+    private static final String BUSY_REPLY = "当前较繁忙，请稍后重试。";
     private static final int DISH_QUERY_LIMIT = 200;
     private static final String ACTION_SUGGEST_DISH = "suggest_dish";
+    private static final Pattern CONTACT_IN_TEXT = Pattern.compile(
+            "(?i)https?://[^\\s，。；]+|(?<!\\d)(?:\\+?86[- ]?)?1[3-9]\\d[- ]?\\d{4}[- ]?\\d{4}(?!\\d)"
+                    + "|(?<!\\d)(?:0\\d{2,3}|[（(]0\\d{2,3}[）)])[- ]?\\d{7,8}(?!\\d)"
+                    + "|\\p{IsHan}{1,48}(?:路|街|巷|弄|道|小区|花园)(?:[，, ]*\\d+ *(?:号院?|栋|幢|楼|单元|室)){1,6}"
+                    + "|(?:送到|送至|送往|收货地址|地址[：:])[^。！？；;\\n]+");
 /**
  * Pattern.compile
  * @return 
@@ -147,6 +161,8 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
     private final AnalysisApplicationService analysisApplicationService;
     private final AnalysisObservationService analysisObservationService;
     private final AiModelService aiModelService;
+    private final AiChatOptions chatOptions;
+    private final TransactionTemplate transactions;
     private final ObjectMapper objectMapper;
 
     public AiAssistantApplicationServiceImpl(
@@ -163,6 +179,8 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
             AnalysisApplicationService analysisApplicationService,
             AnalysisObservationService analysisObservationService,
             AiModelService aiModelService,
+            AiChatOptions chatOptions,
+            PlatformTransactionManager transactionManager,
             ObjectMapper objectMapper
     ) {
         this.sessionMapper = sessionMapper;
@@ -178,6 +196,8 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         this.analysisApplicationService = analysisApplicationService;
         this.analysisObservationService = analysisObservationService;
         this.aiModelService = aiModelService;
+        this.chatOptions = chatOptions;
+        this.transactions = new TransactionTemplate(transactionManager);
         this.objectMapper = objectMapper;
     }
 
@@ -197,7 +217,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         AiAssistantSession session = new AiAssistantSession();
         session.setUserId(userId);
         session.setStatus(AiAssistantSession.STATUS_OPEN);
-        session.setModel("deepseek-chat");
+        session.setModel(chatOptions.model());
         session.setCreateTime(now);
         session.setUpdateTime(now);
         sessionMapper.insert(session);
@@ -205,7 +225,6 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
     }
 
     @Override
-    @Transactional
     public AiAssistantSendReplyVO sendMessage(Long userId, AiAssistantMessageSendDTO body) {
         if (userId == null || body == null || body.getSessionId() == null || !StringUtils.hasText(body.getContent())) {
             return buildBusyReply();
@@ -214,7 +233,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         if (session == null
                 || !userId.equals(session.getUserId())
                 || !isSessionOpen(session.getStatus())
-                || !isSessionInToday(session)) {
+                || !sameSessionDay(session, new Date())) {
             return buildBusyReply();
         }
 
@@ -223,11 +242,27 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
             return buildBusyReply();
         }
         String content = body.getContent().trim();
-        saveIncomingMessage(session.getId(), userId, senderType, content);
-
+        if (content.codePointCount(0, content.length()) > MESSAGE_LIMIT) {
+            throw new BusinessException("消息不能超过 " + MESSAGE_LIMIT + " 个字");
+        }
         String intent = senderType == AiAssistantMessage.SENDER_SYSTEM
                 ? INTENT_RECOMMEND : resolveIntentByRuleThenModel(content);
-        AiAssistantSendReplyVO replyVO = handleIntent(userId, intent, content, senderType);
+        // 意图识别、天气和推荐 HTTP 均在写事务之外，模型只决定候选 ID。
+        ReplyDraft draft = handleIntent(userId, intent, content, senderType);
+        var reply = transactions.execute(status -> saveTurn(session, senderType, content, intent, draft));
+        if (analysisObservationService != null) {
+            analysisObservationService.recordRecommendationExposure(userId, session.getId(), reply.getAssistantMessageId(), reply);
+        }
+        return reply;
+    }
+
+    private AiAssistantSendReplyVO saveTurn(AiAssistantSession session, int senderType, String content,
+                                            String intent, ReplyDraft draft) {
+        Long userId = session.getUserId();
+        AiAssistantSendReplyVO replyVO = finalizeReply(content, draft);
+        Date now = new Date();
+        if (!sameSessionDay(session, now)) throw new BusinessException("会话已过期，请重新进入");
+        Long userMessageId = saveIncomingMessage(session.getId(), userId, senderType, content, now);
 
         AiAssistantMessage aiMessage = new AiAssistantMessage();
         aiMessage.setSessionId(session.getId());
@@ -236,42 +271,81 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         aiMessage.setContent(composeAiMessageText(replyVO));
         aiMessage.setIntent(intent);
         aiMessage.setMetadata(buildAiMetadata(intent, replyVO));
-        aiMessage.setCreateTime(new Date());
-        messageMapper.insert(aiMessage);
+        aiMessage.setCreateTime(now);
+        if (messageMapper.insert(aiMessage) != 1) throw new BusinessException("回复保存失败，请重试");
 
-        if (sessionMapper.updateReplyState(session.getId(), userId, intent, replyVO.getAction(), new Date()) != 1) {
-            throw new com.codeying.exception.BusinessException("会话不存在或已关闭");
+        if (sessionMapper.updateReplyState(session.getId(), userId, intent, replyVO.getAction(), now) != 1) {
+            throw new BusinessException("会话不存在或已关闭");
         }
-        if (analysisObservationService != null) {
-            analysisObservationService.recordRecommendationExposure(userId, session.getId(), aiMessage.getId(), replyVO);
-        }
+        replyVO.setUserMessageId(userMessageId);
+        replyVO.setAssistantMessageId(aiMessage.getId());
         return replyVO;
     }
 
     @Override
     public boolean isUserSession(Long userId, Long sessionId) {
-        if (userId == null || sessionId == null) return false;
+        return findOwnedSession(userId, sessionId) != null;
+    }
+
+    private AiAssistantSession findOwnedSession(Long userId, Long sessionId) {
+        if (userId == null || sessionId == null) return null;
         AiAssistantSession session = sessionMapper.selectById(sessionId);
-        return session != null && userId.equals(session.getUserId());
+        return session != null && userId.equals(session.getUserId()) ? session : null;
     }
 
     @Override
     public List<AiAssistantMessageVO> listUserMessages(Long userId, Long sessionId, Long beforeId, Integer limit) {
-        if (!isUserSession(userId, sessionId)) {
-            throw new com.codeying.exception.BusinessException("无权限");
+        AiAssistantSession session = findOwnedSession(userId, sessionId);
+        if (session == null) throw new BusinessException("无权限");
+        if (!sameSessionDay(session, new Date())) return List.of();
+
+        List<AiAssistantMessageVO> page = todayMessages(sessionId, beforeId, limit);
+        List<List<Long>> idsByMessage = page.stream().map(this::historyDishIds).toList();
+        List<Long> ids = idsByMessage.stream().flatMap(List::stream).distinct().toList();
+        if (ids.isEmpty()) return page;
+
+        Map<Long, AiAssistantDishCardVO> cards = cardsById(dishMapper.listOnSaleByIds(ids));
+        for (int i = 0; i < page.size(); i++) {
+            page.get(i).setDishes(idsByMessage.get(i).stream().map(cards::get).filter(Objects::nonNull).toList());
         }
-        return listMessages(sessionId, beforeId, limit);
+        return page;
+    }
+
+    private List<Long> historyDishIds(AiAssistantMessageVO message) {
+        if (!Objects.equals(message.getSenderType(), AiAssistantMessage.SENDER_AI)
+                || !StringUtils.hasText(message.getMetadata())) return List.of();
+        try {
+            JsonNode ids = objectMapper.readTree(message.getMetadata()).path("dishIds");
+            if (!ids.isArray()) return List.of();
+            Set<Long> result = new LinkedHashSet<>();
+            for (JsonNode id : ids) {
+                if (id.isIntegralNumber() && id.canConvertToLong() && id.longValue() > 0) result.add(id.longValue());
+            }
+            return List.copyOf(result);
+        } catch (JsonProcessingException ignored) {
+            // 旧消息缺少有效推荐信息时仍显示原文。
+            return List.of();
+        }
+    }
+
+    private Map<Long, AiAssistantDishCardVO> cardsById(List<Dish> dishes) {
+        if (dishes.isEmpty()) return Map.of();
+        var flavors = buildFlavorMap(dishes.stream().map(Dish::getId).toList());
+        Map<Long, AiAssistantDishCardVO> cards = new HashMap<>();
+        for (Dish dish : dishes) {
+            var groups = flavors.getOrDefault(dish.getId(), List.of());
+            cards.put(dish.getId(), DishCandidate.of(dish, null, groups, objectMapper).toCardVO());
+        }
+        return cards;
     }
 
     @Override
     public List<AiAssistantMessageVO> listMessages(Long sessionId, Long beforeId, Integer limit) {
-        if (sessionId == null) {
-            return Collections.emptyList();
-        }
-        AiAssistantSession session = sessionMapper.selectById(sessionId);
-        if (session == null) {
-            return Collections.emptyList();
-        }
+        if (sessionId == null || sessionMapper.selectById(sessionId) == null) return List.of();
+        return todayMessages(sessionId, beforeId, limit);
+    }
+
+    private List<AiAssistantMessageVO> todayMessages(Long sessionId, Long beforeId, Integer limit) {
         Date dayStart = todayStart();
         Date nextDayStart = tomorrowStart();
         int size = normalizeLimit(limit);
@@ -317,40 +391,47 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         return result;
     }
 
-    private void saveIncomingMessage(Long sessionId, Long userId, int senderType, String content) {
+    private Long saveIncomingMessage(Long sessionId, Long userId, int senderType, String content, Date now) {
         AiAssistantMessage message = new AiAssistantMessage();
         message.setSessionId(sessionId);
         message.setSenderType(senderType);
         message.setSenderId(senderType == AiAssistantMessage.SENDER_USER ? userId : null);
         message.setContent(content);
-        message.setCreateTime(new Date());
-        messageMapper.insert(message);
+        message.setCreateTime(now);
+        if (messageMapper.insert(message) != 1) throw new BusinessException("消息保存失败，请重试");
+        return message.getId();
     }
 
-    private AiAssistantSendReplyVO handleIntent(Long userId, String intent, String userText, int senderType) {
+    private record ReplyDraft(String text, List<DishCandidate> selected, Map<String, Object> payload) {
+        ReplyDraft(String text) {
+            this(text, List.of(), null);
+        }
+    }
+
+    private ReplyDraft handleIntent(Long userId, String intent, String userText, int senderType) {
         if (INTENT_UNAVAILABLE.equals(intent)) {
-            return buildBusyReply();
+            return new ReplyDraft(BUSY_REPLY);
         }
         if (INTENT_MANUAL_SERVICE.equals(intent)) {
-            return buildGuideReply("我可以先帮您推荐菜品；如需人工客服，请前往“客服消息”页面继续沟通。");
+            return new ReplyDraft("我可以先帮您推荐菜品；如需人工客服，请前往“客服消息”页面继续沟通。");
         }
         if (INTENT_ORDER_QUERY.equals(intent)) {
-            return buildGuideReply("您可以在“历史订单”页面查看订单状态与配送进度。");
+            return new ReplyDraft("您可以在“历史订单”页面查看订单状态与配送进度。");
         }
         if (INTENT_ORDER_REMIND.equals(intent)) {
-            return buildGuideReply("催单请在订单详情页点击“催单”按钮，我这边先为您推荐可快速出餐的菜品。");
+            return new ReplyDraft("待接单时可在历史订单或订单详情点“催单”。这是模拟催单，商家不会收到提醒。需要沟通请打开“客服消息”。");
         }
         if (INTENT_ORDER_CANCEL.equals(intent)) {
-            return buildGuideReply("退单/退款请在订单详情页提交申请，系统会尽快处理。");
+            return new ReplyDraft("这里是模拟支付，没有实际扣款，无需等待退款到账。待付款或待接单时，在历史订单中打开详情，点“取消订单”。商家已接单后，请联系商家或打开“客服消息”。");
         }
         if (INTENT_ADDRESS_BOOK.equals(intent)) {
-            return buildGuideReply("修改或管理收货地址，请前往“地址管理”页面操作。");
+            return new ReplyDraft("修改或管理收货地址，请前往“地址管理”页面操作。");
         }
         if (INTENT_CART.equals(intent)) {
-            return buildGuideReply("购物车的增删与清空操作，请前往“购物车”页面处理。");
+            return new ReplyDraft("购物车的增删与清空操作，请前往“购物车”页面处理。");
         }
         if (INTENT_OUT_OF_SCOPE.equals(intent)) {
-            return buildGuideReply("我当前主要支持菜品推荐、一键推荐、订单查询/催单/退款指引与人工客服引导。");
+            return new ReplyDraft("我当前主要支持菜品推荐、一键推荐、订单查询/催单/退款指引与人工客服引导。");
         }
 
         Set<String> excludes = new HashSet<>();
@@ -366,7 +447,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         return buildRecommendReply(userId, userText, excludes, false);
     }
 
-    private AiAssistantSendReplyVO buildOneKeyRecommendReply(Long userId, String userText, Set<String> excludes) {
+    private ReplyDraft buildOneKeyRecommendReply(Long userId, String userText, Set<String> excludes) {
         List<Orders> orders = ordersMapper.listRecentForRecommendation(userId, 30);
         boolean insufficientHistory = orders == null || orders.size() < 5;
         List<Long> analyzedDishIds = analysisApplicationService.listRecommendedDishIdsForUser(userId, CANDIDATE_LIMIT);
@@ -431,7 +512,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         );
     }
 
-    private AiAssistantSendReplyVO buildRecommendReply(Long userId, String userText, Set<String> excludes, boolean appendHistoryHint) {
+    private ReplyDraft buildRecommendReply(Long userId, String userText, Set<String> excludes, boolean appendHistoryHint) {
         String weatherSummary = resolveWeatherSummary(userId);
         AnalyzedRecommendSelection analyzedSelection = selectAnalyzedRecommendSelection(userId, userText, excludes, appendHistoryHint);
         if (!analyzedSelection.candidates().isEmpty()) {
@@ -450,7 +531,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         }
         List<DishCandidate> candidates = buildDishCandidates(excludes, weatherSummary, userText);
         if (candidates.isEmpty()) {
-            return buildGuideReply("暂时没有可推荐的菜品，您可以稍后再试。");
+            return new ReplyDraft("暂时没有可推荐的菜品，您可以稍后再试。");
         }
         String historySummary = appendHistoryHint ? "暂无足够可用的历史偏好，已使用普通推荐候选。" : "无特殊历史偏好。";
         return withHistoryHint(callModelForRecommend(
@@ -463,11 +544,9 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         ), appendHistoryHint);
     }
 
-    private AiAssistantSendReplyVO withHistoryHint(AiAssistantSendReplyVO reply, boolean unavailable) {
-        if (unavailable && reply.getDishes() != null && !reply.getDishes().isEmpty()) {
-            reply.setReply("暂无足够可用的历史偏好，先为您普通推荐。" + reply.getReply());
-        }
-        return fitsMessageColumn(reply) ? reply : buildBusyReply();
+    private ReplyDraft withHistoryHint(ReplyDraft reply, boolean unavailable) {
+        if (!unavailable || reply.selected().isEmpty()) return reply;
+        return new ReplyDraft("暂无足够可用的历史偏好，先为您普通推荐。" + reply.text(), reply.selected(), reply.payload());
     }
 
     private AnalyzedRecommendSelection selectAnalyzedRecommendSelection(
@@ -513,7 +592,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         }
         return AnalyzedRecommendSelection.empty();
     }
-    private AiAssistantSendReplyVO callModelForRecommend(
+    private ReplyDraft callModelForRecommend(
             String userText,
             List<DishCandidate> candidates,
             String historySummary,
@@ -523,19 +602,17 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
     ) {
         int desiredDishCount = resolveDesiredDishCount(userText);
         String candidateJson = safeWriteJson(candidates.stream().map(DishCandidate::toMap).toList());
-        String systemPrompt = buildRecommendPrompt(weatherSummary, candidateJson, userText, historySummary, oneKey, desiredDishCount);
-        String content;
+        String systemPrompt = buildRecommendPrompt(weatherSummary, candidateJson, historySummary, oneKey, desiredDishCount);
         try {
-            content = aiModelService.chat(systemPrompt, userText);
+            String raw = aiModelService.chat(systemPrompt, modelInput(userText));
+            Map<Long, DishCandidate> allowed = new HashMap<>();
+            for (DishCandidate candidate : candidates) allowed.put(candidate.getDishId(), candidate);
+            var selected = AiRecommendationParser.parse(objectMapper, raw, allowed.keySet());
+            return new ReplyDraft(selected.reply(), selected.dishIds().stream().map(allowed::get).toList(), payload);
         } catch (Exception ex) {
-            log.warn("AI model call unavailable: {}", ex.getClass().getSimpleName());
-            return buildBusyReply();
+            log.warn("AI recommendation unavailable: {}", ex.getClass().getSimpleName());
+            return new ReplyDraft(BUSY_REPLY);
         }
-
-        AiAssistantSendReplyVO parsed = parseModelReply(content, candidates);
-        if (parsed == null) return buildBusyReply();
-        parsed.setPayload(payload);
-        return finalizeReply(userText, parsed);
     }
 
     private String resolveWeatherSummary(Long userId) {
@@ -543,12 +620,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
             AddressBook address = addressBookMapper.findDefaultByUser(userId);
             if (address == null) return null;
             String city = address.getCityName();
-            if (StringUtils.hasText(city)) {
-                String summary = aiWeatherService.getWeatherSummary(city);
-                if (StringUtils.hasText(summary)) return summary;
-            }
-            String fullAddress = joinAddress(address);
-            return StringUtils.hasText(fullAddress) ? aiWeatherService.getWeatherSummary(fullAddress) : null;
+            return StringUtils.hasText(city) ? aiWeatherService.getWeatherSummary(city) : null;
         } catch (Exception ex) {
             log.warn("AI weather unavailable: {}", ex.getClass().getSimpleName());
             return null;
@@ -762,7 +834,7 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
             return byRule;
         }
         try {
-            String modelOutput = aiModelService.chat(buildIntentClassifierPrompt(), text);
+            String modelOutput = aiModelService.chat(buildIntentClassifierPrompt(), modelInput(text));
             IntentClassifyResult classifyResult = parseIntentClassifyResult(modelOutput);
             if (classifyResult == null || !ALLOWED_INTENTS.contains(classifyResult.intent())) {
                 return INTENT_UNAVAILABLE;
@@ -791,7 +863,8 @@ public class AiAssistantApplicationServiceImpl implements AiAssistantApplication
         if (lower.contains("一键推荐")) return INTENT_ONE_KEY;
         if (lower.contains("人工") || lower.contains("客服")) return INTENT_MANUAL_SERVICE;
         if (lower.contains("催单")) return INTENT_ORDER_REMIND;
-        if (lower.contains("退单") || lower.contains("退款")) return INTENT_ORDER_CANCEL;
+        if (lower.contains("退单") || lower.contains("退款")
+                || (lower.contains("取消") && lower.contains("单"))) return INTENT_ORDER_CANCEL;
         if (lower.contains("订单") || lower.contains("查单")) return INTENT_ORDER_QUERY;
         if (lower.contains("推荐")
                 || lower.contains("吃什么")
@@ -875,7 +948,6 @@ Do not output markdown or explanations.
     private String buildRecommendPrompt(
             String weatherSummary,
             String candidateDishes,
-            String userText,
             String historySummary,
             boolean oneKey,
             int desiredDishCount
@@ -885,63 +957,48 @@ You are the Yuweiju takeout AI assistant, only for dish recommendation and order
 Output JSON only with keys: reply, dishes, action, payload.
 action must be suggest_dish and payload must be null.
 dishes must be a nonempty array of objects with numeric integer dishId selected from candidate dishes only.
-Server owns name, price, imageUrl, flavors and categoryName; do not modify them.
+Return only dishId for each dish. The server supplies all other menu fields.
 If user has flavor/cuisine preference and matched candidates exist, do not answer "none available".
 If user asks for exactly one dish, dishes must contain exactly one item.
 Weather summary: %s
 History summary: %s
 Candidates: %s
-User input: %s
 Scenario: %s
 Desired dish count: %s
 """.formatted(
                 weatherSummary == null ? "none" : weatherSummary,
                 historySummary == null ? "none" : historySummary,
                 candidateDishes,
-                userText,
                 oneKey ? "one_key_recommend" : "recommend",
                 desiredDishCount
         );
     }
 
-    private AiAssistantSendReplyVO parseModelReply(String raw, List<DishCandidate> candidates) {
-        try {
-            Map<Long, DishCandidate> candidateMap = new LinkedHashMap<>();
-            for (DishCandidate candidate : candidates) candidateMap.put(candidate.getDishId(), candidate);
-            AiRecommendationParser.Selection selection = AiRecommendationParser.parse(objectMapper, raw, candidateMap.keySet());
-            // Model calls may outlive a sale-status change. Recheck the entire selection before issuing any card.
-            Set<Long> onSale = dishMapper.listOnSaleForReply(selection.dishIds()).stream().map(Dish::getId).collect(Collectors.toSet());
-            if (!onSale.containsAll(selection.dishIds())) return null;
-            AiAssistantSendReplyVO vo = new AiAssistantSendReplyVO();
-            vo.setReply(selection.reply());
-            vo.setDishes(selection.dishIds().stream()
-                    .map(id -> candidateMap.get(id).toCardVO()).toList());
-            vo.setAction(ACTION_SUGGEST_DISH);
-            vo.setPayload(null);
-            return vo;
-        } catch (Exception ex) {
-            log.warn("AI recommendation unavailable: {}", ex.getClass().getSimpleName());
-            return null;
-        }
-    }
+    private AiAssistantSendReplyVO finalizeReply(String userText, ReplyDraft draft) {
+        if (draft.selected().isEmpty()) return buildGuideReply(draft.text());
 
-    private AiAssistantSendReplyVO finalizeReply(String userText, AiAssistantSendReplyVO vo) {
-        if (vo == null) {
-            return buildBusyReply();
+        // 先核对模型选中的全部 ID，再限制展示数量。共享锁保持到本轮消息提交。
+        var ids = draft.selected().stream().map(DishCandidate::getDishId).toList();
+        var cards = cardsById(dishMapper.listOnSaleForReply(ids));
+        if (!cards.keySet().containsAll(ids)) return buildBusyReply();
+
+        int count = resolveDesiredDishCount(userText);
+        AiAssistantSendReplyVO reply = new AiAssistantSendReplyVO();
+        reply.setReply(draft.text());
+        reply.setDishes(ids.stream().limit(count).map(cards::get).toList());
+        reply.setAction(ACTION_SUGGEST_DISH);
+        reply.setPayload(draft.payload());
+        boolean changed = draft.selected().stream().anyMatch(dish -> {
+            var current = cards.get(dish.getDishId());
+            return !Objects.equals(dish.name, current.getName()) || !Objects.equals(dish.price, current.getPrice());
+        });
+        if (changed) {
+            reply.setReply("菜单刚刚更新，请按下方菜卡核对菜名和价格。");
+        } else if (count == 1 && (NONE_STYLE_REPLY_PATTERN.matcher(draft.text()).find()
+                || MULTI_DISH_REPLY_PATTERN.matcher(draft.text()).find())) {
+            reply.setReply("为您推荐一道菜：" + reply.getDishes().get(0).getName() + "。");
         }
-        int desiredDishCount = resolveDesiredDishCount(userText);
-        if (vo.getDishes() != null && !vo.getDishes().isEmpty()) {
-            vo.setDishes(vo.getDishes().stream().limit(Math.max(1, desiredDishCount)).toList());
-            if (desiredDishCount == 1 && vo.getDishes().size() == 1) {
-                String reply = vo.getReply();
-                if (!StringUtils.hasText(reply)
-                        || NONE_STYLE_REPLY_PATTERN.matcher(reply).find()
-                        || MULTI_DISH_REPLY_PATTERN.matcher(reply).find()) {
-                    vo.setReply("为您推荐一道菜：" + vo.getDishes().get(0).getName() + "。");
-                }
-            }
-        }
-        return fitsMessageColumn(vo) ? vo : buildBusyReply();
+        return fitsMessageColumn(reply) ? reply : buildBusyReply();
     }
 
     private int resolveDesiredDishCount(String userText) {
@@ -961,7 +1018,7 @@ Desired dish count: %s
     }
 
     private AiAssistantSendReplyVO buildBusyReply() {
-        return buildGuideReply("当前较繁忙，请稍后重试。");
+        return buildGuideReply(BUSY_REPLY);
     }
 
     private String parseRejectedDishName(String text) {
@@ -972,33 +1029,17 @@ Desired dish count: %s
         return matcher.find() ? matcher.group(1) : null;
     }
 
-    private String joinAddress(AddressBook addressBook) {
-        StringBuilder builder = new StringBuilder();
-        appendIfHasText(builder, addressBook.getProvinceName());
-        appendIfHasText(builder, addressBook.getCityName());
-        appendIfHasText(builder, addressBook.getDistrictName());
-        appendIfHasText(builder, addressBook.getDetail());
-        return builder.toString();
-    }
-
-    private void appendIfHasText(StringBuilder builder, String text) {
-        if (StringUtils.hasText(text)) {
-            builder.append(text.trim());
-        }
+    private static String modelInput(String text) {
+        return text == null ? null : CONTACT_IN_TEXT.matcher(text).replaceAll("[已隐藏]");
     }
 
     private boolean isSessionOpen(Integer status) {
         return status != null && status == AiAssistantSession.STATUS_OPEN;
     }
 
-    private boolean isSessionInToday(AiAssistantSession session) {
-        if (session == null || session.getCreateTime() == null) {
-            return false;
-        }
-        Date dayStart = todayStart();
-        Date nextDayStart = tomorrowStart();
-        Date createTime = session.getCreateTime();
-        return !createTime.before(dayStart) && createTime.before(nextDayStart);
+    private boolean sameSessionDay(AiAssistantSession session, Date time) {
+        return session.getCreateTime() != null && session.getCreateTime().toInstant().atZone(APP_ZONE).toLocalDate()
+                .equals(time.toInstant().atZone(APP_ZONE).toLocalDate());
     }
 
     private Date todayStart() {
@@ -1094,7 +1135,7 @@ Desired dish count: %s
     private boolean fitsMessageColumn(AiAssistantSendReplyVO reply) {
         String text = composeAiMessageText(reply);
         // The existing VARCHAR(2000) stores Unicode characters, including appended server dish names.
-        return text.codePointCount(0, text.length()) <= 2000;
+        return text.codePointCount(0, text.length()) <= MESSAGE_LIMIT;
     }
 
     private String composeAiMessageText(AiAssistantSendReplyVO replyVO) {
@@ -1141,15 +1182,18 @@ Desired dish count: %s
         private final BigDecimal price;
         private final String imageUrl;
         private final List<String> flavors;
+        private final List<FlavorGroup> flavorGroups;
         private final String description;
         private final String categoryName;
 
-        private DishCandidate(Long dishId, String name, BigDecimal price, String imageUrl, List<String> flavors, String description, String categoryName) {
+        private DishCandidate(Long dishId, String name, BigDecimal price, String imageUrl,
+                              List<FlavorGroup> flavorGroups, String description, String categoryName) {
             this.dishId = dishId;
             this.name = name;
             this.price = price;
             this.imageUrl = imageUrl;
-            this.flavors = flavors;
+            this.flavorGroups = flavorGroups;
+            this.flavors = flavorGroups.stream().flatMap(group -> group.values().stream()).distinct().toList();
             this.description = description;
             this.categoryName = categoryName;
         }
@@ -1160,42 +1204,34 @@ Desired dish count: %s
                     dish.getName(),
                     dish.getPrice(),
                     dish.getImage(),
-                    parseFlavors(flavorList, objectMapper),
+                    parseFlavorGroups(flavorList, objectMapper),
                     dish.getDescription(),
                     categoryName
             );
         }
 
-        static List<String> parseFlavors(List<DishFlavor> flavorList, ObjectMapper objectMapper) {
-            if (flavorList == null || flavorList.isEmpty()) {
-                return Collections.emptyList();
-            }
-            List<String> result = new ArrayList<>();
+        private static List<FlavorGroup> parseFlavorGroups(List<DishFlavor> flavorList, ObjectMapper objectMapper) {
+            List<FlavorGroup> result = new ArrayList<>();
             for (DishFlavor flavor : flavorList) {
-                if (flavor == null || !StringUtils.hasText(flavor.getValue())) {
-                    continue;
-                }
-                String value = flavor.getValue().trim();
-                if (value.startsWith("[") && value.endsWith("]")) {
-                    try {
-                        List<String> jsonValues = objectMapper.readValue(value, new TypeReference<List<String>>() {});
-                        for (String item : jsonValues) {
-                            if (StringUtils.hasText(item)) {
-                                result.add(item.trim());
-                            }
-                        }
-                        continue;
-                    } catch (Exception ignored) {
-                    }
-                }
-                String[] pieces = value.split(",");
-                for (String piece : pieces) {
-                    if (StringUtils.hasText(piece)) {
-                        result.add(piece.trim().replace("\"", ""));
-                    }
+                if (!StringUtils.hasText(flavor.getValue())) continue;
+                List<String> values = parseFlavorValues(flavor.getValue().trim(), objectMapper).stream()
+                        .filter(StringUtils::hasText).map(String::trim).toList();
+                if (!values.isEmpty()) {
+                    result.add(new FlavorGroup(Objects.toString(flavor.getName(), ""), values));
                 }
             }
-            return result.stream().distinct().toList();
+            return result;
+        }
+
+        private static List<String> parseFlavorValues(String value, ObjectMapper objectMapper) {
+            if (value.startsWith("[") && value.endsWith("]")) {
+                try {
+                    return objectMapper.readValue(value, new TypeReference<>() {});
+                } catch (JsonProcessingException ignored) {
+                    // 非标准数组沿用旧卡片的逗号解析规则。
+                }
+            }
+            return List.of(value.replace("\"", "").split(","));
         }
 
         Long getDishId() {
@@ -1225,18 +1261,18 @@ Desired dish count: %s
             vo.setPrice(price);
             vo.setImageUrl(imageUrl);
             vo.setFlavors(flavors);
+            vo.setFlavorGroups(flavorGroups);
             return vo;
         }
 
         Map<String, Object> toMap() {
             Map<String, Object> map = new LinkedHashMap<>();
             map.put("dishId", dishId);
-            map.put("name", name);
+            map.put("name", modelInput(name));
             map.put("price", price);
-            map.put("imageUrl", imageUrl);
-            map.put("flavors", flavors);
-            map.put("description", description);
-            map.put("categoryName", categoryName);
+            map.put("flavors", flavors.stream().map(AiAssistantApplicationServiceImpl::modelInput).toList());
+            map.put("description", modelInput(description));
+            map.put("categoryName", modelInput(categoryName));
             return map;
         }
     }

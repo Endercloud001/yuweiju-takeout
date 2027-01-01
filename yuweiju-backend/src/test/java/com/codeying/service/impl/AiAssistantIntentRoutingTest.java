@@ -12,6 +12,22 @@ import static org.mockito.Mockito.*;
 
 /** All original routing cases exercised through the public send use case. */
 class AiAssistantIntentRoutingTest {
+    @Test void orderGuidanceMatchesTheActualButtonsWithoutCallingTheModel() {
+        var f = new AiAssistantTestFixture();
+        for (String question : List.of("我要取消订单", "怎么取消这笔单", "退款多久到账", "退单")) {
+            var reply = f.send(question);
+            for (String word : List.of("模拟支付", "没有实际扣款", "待付款", "待接单", "取消订单", "联系商家")) {
+                assertTrue(reply.getReply().contains(word), question + " 缺少 " + word);
+            }
+            assertFalse(reply.getReply().contains("提交申请"));
+            assertTrue(reply.getDishes().isEmpty());
+        }
+        assertTrue(f.send("我的订单到哪了").getReply().contains("配送进度"));
+        String reminder = f.send("催单").getReply();
+        assertTrue(reminder.contains("模拟催单") && reminder.contains("商家不会收到提醒"));
+        verifyNoInteractions(f.model);
+    }
+
     @Test void shouldRouteAddressBookByRule() {
         var f = new AiAssistantTestFixture(); var reply = f.send("我希望修改地址簿信息");
         assertTrue(reply.getReply().contains("地址管理")); assertTrue(reply.getDishes().isEmpty()); verifyNoInteractions(f.model);
