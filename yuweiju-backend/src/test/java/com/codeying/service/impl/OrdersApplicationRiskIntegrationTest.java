@@ -93,6 +93,7 @@ class OrdersApplicationRiskIntegrationTest {
         riskResult.setOrderId(5001L);
         riskResult.setRiskLevel("HIGH");
         riskResult.setRiskScore(88);
+        riskResult.setDecisionStatus("APPROVE");
         riskResult.setModelVersion("order-risk-20260426203624");
         Mockito.when(orderRiskService.findLatestByOrderIds(any())).thenReturn(Map.of(5001L, riskResult));
         Mockito.when(orderRiskService.summarizeReason(any(OrderRiskResult.class))).thenReturn("suspicious_remark");
@@ -110,6 +111,7 @@ class OrdersApplicationRiskIntegrationTest {
         OrderVO vo = result.getRecords().get(0);
         Assertions.assertEquals("ORD-5001", vo.getNumber());
         Assertions.assertEquals(88, vo.getRiskScore());
+        Assertions.assertEquals("APPROVE", vo.getDecisionStatus());
         Assertions.assertEquals("HIGH", vo.getRiskLevel());
         Assertions.assertEquals("order-risk-20260426203624", vo.getModelVersion());
         Assertions.assertEquals("suspicious_remark", vo.getRiskReasons());
@@ -134,6 +136,46 @@ class OrdersApplicationRiskIntegrationTest {
         Assertions.assertNull(vo.getModelVersion());
         Assertions.assertNotNull(vo.getRiskReasons());
         Assertions.assertEquals(new BigDecimal("66.60"), vo.getAmount());
+    }
+
+    @Test
+    void latestFeedbackIsReadOncePerPageAndSurvivesMissingScores() {
+        Orders other = new Orders();
+        other.setId(5002L);
+        Page<Orders> page = new Page<>(1, 10);
+        page.setRecords(List.of(row(), other));
+        page.setTotal(2);
+        Mockito.when(ordersMapper.selectAdminConditionPage(any(), any(), any(), any(), any())).thenReturn(page);
+        OrderRiskResult risk = new OrderRiskResult();
+        risk.setDecisionStatus("APPROVE");
+        risk.setRiskLevel("HIGH");
+        Mockito.when(orderRiskService.findLatestByOrderIds(any())).thenReturn(Map.of(5001L, risk));
+        Mockito.when(orderRiskService.findLatestFeedbackDecisions(any())).thenReturn(Map.of(5001L, "reject", 5002L, "review"));
+        OrderConditionQuery query = new OrderConditionQuery();
+        query.setPage(1);
+        query.setPageSize(10);
+        List<OrderVO> results = service.adminConditionSearch(query).getRecords();
+        Mockito.verify(orderRiskService).findLatestFeedbackDecisions(List.of(5001L, 5002L));
+        Assertions.assertEquals("REJECT", results.get(0).getDecisionStatus());
+        Assertions.assertEquals("REVIEW", results.get(1).getDecisionStatus());
+        Assertions.assertEquals("UNAVAILABLE", results.get(1).getRiskLevel());
+    }
+
+    @Test
+    void optionalLookupsFailIndependently() {
+        row();
+        OrderRiskResult score = new OrderRiskResult();
+        score.setRiskLevel("LOW");
+        Mockito.when(orderRiskService.findLatestByOrderIds(any()))
+                .thenThrow(new IllegalStateException("score")).thenReturn(Map.of(5001L, score));
+        Mockito.when(orderRiskService.findLatestFeedbackDecisions(any()))
+                .thenReturn(Map.of(5001L, "approve")).thenThrow(new IllegalStateException("feedback"));
+        OrderVO withoutScore = service.adminOrderDetail(5001L);
+        unavailable(withoutScore);
+        Assertions.assertEquals("APPROVE", withoutScore.getDecisionStatus());
+        OrderVO withoutFeedback = service.adminOrderDetail(5001L);
+        Assertions.assertEquals("LOW", withoutFeedback.getRiskLevel());
+        Assertions.assertNull(withoutFeedback.getDecisionStatus());
     }
 
     @Test

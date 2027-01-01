@@ -63,6 +63,23 @@ class OrderRiskServiceIntegrationTest {
 
     private OrderRiskServiceImpl service;
 
+    @Test
+    void usesFirstFeedbackPerOrderInMapperOrder() {
+        OrderRiskFeedback latest = new OrderRiskFeedback();
+        latest.setOrderId(93L);
+        latest.setDecision("review");
+        OrderRiskFeedback earlier = new OrderRiskFeedback();
+        earlier.setOrderId(93L);
+        earlier.setDecision("reject");
+        OrderRiskFeedback other = new OrderRiskFeedback();
+        other.setOrderId(94L);
+        other.setDecision("approve");
+        List<Long> ids = List.of(93L, 94L);
+        Mockito.doReturn(List.of(latest, other, earlier)).when(feedbackMapper).findForOrders(ids);
+        Assertions.assertEquals(Map.of(93L, "review", 94L, "approve"), service.findLatestFeedbackDecisions(ids));
+        Mockito.verify(feedbackMapper).findForOrders(ids);
+    }
+
     @BeforeEach
     void setUp() {
         properties.setModelDir(tempDir.toString());

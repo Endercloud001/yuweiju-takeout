@@ -74,4 +74,6 @@ public class OrderVO {
     private String riskReasons;
     /** risk model version field. */
     private String modelVersion;
+    /** 人工复核独立于评分。反馈读取失败时为空。 */
+    private String decisionStatus;
 }

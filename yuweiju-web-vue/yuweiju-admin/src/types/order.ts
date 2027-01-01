@@ -18,6 +18,7 @@ export interface OrderListItem {
   riskLevel?: string | null
   riskReasons?: string | null
   modelVersion?: string | null
+  decisionStatus?: string | null
 }
 
 export interface OrderConditionQuery {
@@ -56,7 +57,7 @@ export interface OrderDetail {
   riskLevel?: string | null
   riskReasons?: string | null
   modelVersion?: string | null
-  decisionStatus?: string
+  decisionStatus?: string | null
 }
 
 export interface OrderRiskModelMeta {

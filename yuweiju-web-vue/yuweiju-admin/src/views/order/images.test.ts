@@ -66,6 +66,8 @@ describe('existing order details render historical images inline', () => {
 describe('actual order detail risk states', () => {
   for (const [level, score, reason, decision, expected] of [
     ['UNAVAILABLE', null, '风险结果暂不可用', 'PENDING', '风险暂不可用'],
+    ['UNAVAILABLE', null, '风险结果暂不可用', 'REVIEW', '待观察'],
+    ['HIGH', 90, 'suspicious_remark', null, '复核暂不可用'],
     ['HIGH', 90, 'suspicious_remark', 'REJECT', '已驳回'],
     ['LOW', 10, '特征数据不完整，规则降级：order_details', 'APPROVE', '已通过'],
   ] as const) {
