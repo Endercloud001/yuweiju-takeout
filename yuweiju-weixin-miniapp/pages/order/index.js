@@ -45,6 +45,25 @@ __export(Checkout_exports, {
 module.exports = __toCommonJS(Checkout_exports);
 
 // src/checkout.js
+function cartChange(before, after) {
+  const added = after.slice();
+  const removed = before.filter((item) => {
+    const index = added.findIndex((next) => {
+      var _a, _b, _c, _d;
+      return ((_a = item.dishId) != null ? _a : null) === ((_b = next.dishId) != null ? _b : null) && ((_c = item.setmealId) != null ? _c : null) === ((_d = next.setmealId) != null ? _d : null) && (item.dishFlavor || "") === (next.dishFlavor || "") && item.number === next.number && Number(item.amount) === Number(next.amount);
+    });
+    if (index < 0) return true;
+    added.splice(index, 1);
+    return false;
+  });
+  if (!removed.length && !added.length) return "";
+  const describe = (items) => items.map((item) => {
+    const kind = item.setmealId != null ? "\u5957\u9910" : "\u83DC\u54C1";
+    const flavor = item.dishFlavor ? "\uFF08" + item.dishFlavor + "\uFF09" : "";
+    return kind + "\u300C" + (item.name || item.dishId || item.setmealId || "\u672A\u547D\u540D") + "\u300D" + flavor + " \xD7" + item.number + " \u5355\u4EF7\uFFE5" + Number(item.amount).toFixed(2);
+  }).join("\u3001") || "\u65E0";
+  return "\u8D2D\u7269\u8F66\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4\u3002\u539F\u6709" + describe(removed) + "\uFF0C\u73B0\u5728" + describe(added);
+}
 function createCheckout({ store, api, uni, tools, components }) {
   const commit = (name, value) => store.commit(name, value);
   const toast = (error) => uni.showToast({ title: error && (error.msg || error.data && error.data.msg) || "\u64CD\u4F5C\u5931\u8D25", icon: "none" });
@@ -54,6 +73,7 @@ function createCheckout({ store, api, uni, tools, components }) {
       return {
         platform: "ios",
         cartProblem: "",
+        cartChange: "",
         pricingReady: false,
         orderDishPrice: 0,
         orderDishNumber: 0,
@@ -132,6 +152,7 @@ function createCheckout({ store, api, uni, tools, components }) {
         const total = count ? cents + count * 100 + 200 : 0;
         if (total > 9999999999) throw { msg: "\u8BA2\u5355\u91D1\u989D\u8D85\u51FA\u8303\u56F4" };
         this.orderDishNumber = count;
+        if (this.status === 1) this.setTablewareCount(count);
         this.orderDishPrice = total / 100;
       },
       refreshCart() {
@@ -156,7 +177,7 @@ function createCheckout({ store, api, uni, tools, components }) {
         });
       },
       applyAddress(address) {
-        this.address = address.provinceName + address.cityName + address.districtName + address.detail;
+        this.address = [address.provinceName, address.cityName, address.districtName, address.detail].join("");
         this.phoneNumber = address.phone;
         this.nickName = address.consignee;
         this.gender = address.sex;
@@ -218,30 +239,28 @@ function createCheckout({ store, api, uni, tools, components }) {
             return false;
           }
           this.isHandlePy = true;
-          const displayedAmount = this.orderDishPrice;
-          const displayedQuantity = this.orderDishNumber;
+          const displayed = this.orderListDataes;
+          const ready = this.pricingReady;
+          this.cartChange = "";
           try {
             if (!(yield this.refreshCart())) return;
-            if (displayedAmount !== this.orderDishPrice || displayedQuantity !== this.orderDishNumber) {
-              toast({ msg: "\u5546\u54C1\u4EF7\u683C\u6216\u6570\u91CF\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u786E\u8BA4\u540E\u518D\u6B21\u63D0\u4EA4" });
+            this.cartChange = ready ? cartChange(displayed, this.orderListDataes) : "\u8D2D\u7269\u8F66\u5DF2\u6062\u590D\uFF0C\u8BF7\u91CD\u65B0\u786E\u8BA4";
+            if (this.cartChange) {
+              this.showDisplay = true;
+              toast({ msg: "\u8D2D\u7269\u8F66\u5DF2\u66F4\u65B0\uFF0C\u8BF7\u786E\u8BA4\u540E\u518D\u6B21\u63D0\u4EA4" });
               return;
             }
-          } finally {
-            this.isHandlePy = false;
-          }
-          this.isHandlePy = true;
-          const params = {
-            payMethod: 1,
-            addressBookId: this.addressBookId,
-            remark: this.remark,
-            estimatedDeliveryTime: null,
-            deliveryStatus: 1,
-            tablewareStatus: this.status,
-            tablewareNumber: this.num,
-            packAmount: this.orderDishNumber,
-            amount: this.orderDishPrice
-          };
-          try {
+            const params = {
+              payMethod: 1,
+              addressBookId: this.addressBookId,
+              remark: this.remark,
+              estimatedDeliveryTime: null,
+              deliveryStatus: 1,
+              tablewareStatus: this.status,
+              tablewareNumber: this.num,
+              packAmount: this.orderDishNumber,
+              amount: this.orderDishPrice
+            };
             const res = yield api.submitOrderSubmit(params);
             if (res.code !== 1) {
               toast(res);
@@ -278,22 +297,15 @@ function createCheckout({ store, api, uni, tools, components }) {
       handleRadio(event) {
         this.activeRadio = event.detail.value;
       },
+      setTablewareCount(count) {
+        this.num = count;
+        this.tablewareData = this.status === 1 ? "\u4F9D\u636E\u9910\u91CF\u63D0\u4F9B\uFF08" + count + "\u4EFD\uFF09" : count ? count + "\u4EFD" : "\u65E0\u9700\u9910\u5177";
+      },
       handlePiker() {
         this.closePopup();
-        if (this.tableware !== "") {
-          this.num = Number(this.tableware);
-          this.status = 0;
-          if (this.tableware === "\u65E0\u9700\u9910\u5177") this.num = 0;
-          if (this.tableware === "\u4F9D\u636E\u9910\u91CF\u63D0\u4F9B") {
-            this.num = this.orderDishNumber;
-            this.status = 1;
-          }
-          this.tablewareData = this.tableware + "\u4EFD";
-        } else {
-          this.tablewareData = this.baseData[this.$refs.piker.defaultValue[0]];
-          this.status = this.activeRadio === "\u4F9D\u636E\u9910\u91CF\u63D0\u4F9B" ? 1 : 0;
-          this.num = this.status ? this.orderDishNumber : 0;
-        }
+        const choice = this.tableware || this.activeRadio;
+        this.status = choice === "\u4F9D\u636E\u9910\u91CF\u63D0\u4F9B" ? 1 : 0;
+        this.setTablewareCount(this.status ? this.orderDishNumber : Number(choice) || 0);
       }
     }
   };

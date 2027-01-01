@@ -24,6 +24,15 @@ async function checkout(env) {
   await Promise.resolve();
   return page;
 }
+test('#87 旧地址缺省市区时，确认页只显示已有地址', async () => {
+  const env = harness({ respond: response });
+  const page = await checkout(env);
+  try {
+    await page.applyAddress({ ...address, provinceName: null, cityName: null, districtName: null });
+    assert.equal(page.address, address.detail);
+    assert.equal(page.addressBookId, address.id);
+  } finally { page.$destroy(); }
+});
 test('real generated page registers with old adapter; cart quantities, fees and render stay compatible', async () => {
   const env = harness({ respond: response });
   const page = await checkout(env);
@@ -79,7 +88,7 @@ test('tableware confirmation/cancel keeps existing behavior', async () => {
   page.openPopuos('bottom'); assert.equal(page.popupMode, 'bottom');
   page.changeCont('3'); page.handlePiker();
   assert.equal(page.num, 3); assert.equal(page.status, 0); assert.equal(page.tablewareData, '3份'); assert.equal(page.popupMode, '');
-  page.changeCont('无需餐具'); page.handlePiker(); assert.equal(page.num, 0);
+  page.changeCont('无需餐具'); page.handlePiker(); assert.equal(page.num, 0); assert.equal(page.tablewareData, '无需餐具');
   page.tableware = ''; page.handleRadio({ detail: { value: '依据餐量提供' } }); page.handlePiker();
   assert.equal(page.status, 1); assert.equal(page.num, 7);
   page.openPopuos('bottom'); page.changeCont('5'); page.closePopup(); assert.equal(page.num, 7);
@@ -191,12 +200,91 @@ test('checkout refreshes trusted prices, computes cents, and confirms changed pr
   await page.payOrderHandle();
   assert.equal(page.orderDishPrice, 40.74); assert.equal(page.isHandlePy, false);
   assert.equal(env.requests.filter(r => r.url.endsWith('/submit')).length, 0);
-  assert.equal(env.toasts.at(-1), '商品价格或数量已更新，请确认后再次提交');
+  assert.equal(env.toasts.at(-1), '购物车已更新，请确认后再次提交');
+  assert.match(page.cartChange, /原有.*18\.00.*现在.*18\.37/);
   await page.payOrderHandle();
   assert.equal(env.store.state.orderData.orderAmount, 40.74);
   assert.equal(env.redirects.at(-1), '/pages/pay/index?orderId=700');
   page.$destroy();
 });
+const dishA = { id: 1, dishId: 11, name: '鸡排', dishFlavor: '少辣', number: 1, amount: 18 };
+const dishB = { ...dishA, id: 2, dishId: 12, name: '炒饭' };
+for (const [name, initial, refreshed, amount, change, tableware] of [
+  ['同价换菜', [dishA], [dishB], 21, /原有.*鸡排.*现在.*炒饭/],
+  ['只换口味', [dishA], [{ ...dishA, dishFlavor: '重辣' }], 21, /原有.*少辣.*现在.*重辣/],
+  ['总份数相同，分配不同', [{ ...dishA, number: 2 }, dishB], [dishA, { ...dishB, number: 2 }], 59,
+    /原有.*鸡排.*×2.*炒饭.*×1.*现在.*鸡排.*×1.*炒饭.*×2/],
+  ['两行调价相抵', [dishA, dishB], [{ ...dishA, amount: 17 }, { ...dishB, amount: 19 }], 40,
+    /原有.*18\.00.*18\.00.*现在.*17\.00.*19\.00/],
+  ['同编号菜品换套餐', [dishA], [{ ...dishA, dishId: null, setmealId: 11 }], 21, /原有.*菜品.*现在.*套餐/],
+  ['按餐量提供的餐具从 1 份变 2 份', [{ ...dishA, amount: 7 }], [{ ...dishB, amount: 3, number: 2 }], 10,
+    /原有.*×1.*现在.*×2/, '依据餐量提供'],
+  ['餐量改变仍保留手选的 3 份餐具', [{ ...dishA, amount: 7 }], [{ ...dishB, amount: 3, number: 2 }], 10,
+    /原有.*×1.*现在.*×2/, '3'],
+  ['内容不变', [dishA, dishB], [dishA, dishB], 40],
+  ['仅换顺序', [dishA, dishB], [dishB, dishA], 40],
+]) {
+  test('#87 结算重新报价：' + name, async t => {
+    const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
+    const compiler = require('vue-template-compiler');
+    const source = compiler.parseComponent(fs.readFileSync(path.join(root, 'checkout-source/src/Checkout.vue'), 'utf8'));
+    const { render } = compiler.compileToFunctions(source.template.content, { optimize: false });
+    const wxml = fs.readFileSync(path.join(root, 'pages/order/index.wxml'), 'utf8');
+    const button = wxml.match(/<view\b[^>]*payOrderHandle[^>]*>/)[0];
+    const eventOpts = vm.runInNewContext('(' + button.match(/data-event-opts="{{(.*?)}}"/)[1] + ')');
+    let items = initial;
+    const env = harness({ respond: request => {
+      if (request.url.endsWith('/shoppingCart/list')) return { code: 1, data: plain(items) };
+      if (request.url.endsWith('/submit')) return { code: 1, data: { id: 8701, orderAmount: amount } };
+      return response(request);
+    } });
+    const page = await checkout(env);
+    t.after(() => page.$destroy());
+    const submissions = () => env.requests.filter(r => r.url.endsWith('/order/submit'));
+    async function tap() {
+      env.options.render.call(page);
+      env.registrations[0].methods.__e.call({ $vm: page }, { type: 'tap', currentTarget: { dataset: { eventOpts } } });
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.equal(page.orderDishPrice, amount);
+    if (tableware) {
+      if (tableware === '依据餐量提供') page.handleRadio({ detail: { value: tableware } });
+      else page.changeCont(tableware);
+      page.handlePiker();
+    }
+    items = refreshed;
+    await tap();
+    if (change) {
+      assert.equal(submissions().length, 0);
+      assert.deepEqual(env.redirects, []);
+      assert.equal(page.orderDishPrice, amount);
+      assert.deepEqual(plain(page.orderDataes), refreshed);
+      assert.match(wxml, /cartChange/);
+      assert.match(page.cartChange, change);
+      if (tableware === '依据餐量提供') assert.equal(page.tablewareData, '依据餐量提供（2份）');
+      const nodes = node => [node, ...(node.children || []).flatMap(nodes)];
+      const text = node => nodes(node).map(n => n.text || '').join('').replace(/\s/g, '');
+      const tree = render.call(page);
+      assert.ok(text(tree).includes(page.cartChange.replace(/\s/g, '')));
+      const rows = nodes(tree).filter(n => n.data?.staticClass === 'type_item');
+      assert.equal(rows.length, refreshed.length);
+      refreshed.forEach((item, index) => {
+        const line = text(rows[index]);
+        for (const value of [item.name, item.dishFlavor, '×' + item.number, item.amount.toFixed(2)]) {
+          assert.ok(line.includes(value), value);
+        }
+      });
+      await tap();
+    }
+    assert.equal(submissions().length, 1);
+    assert.equal(submissions()[0].method, 'POST');
+    assert.equal(submissions()[0].data.amount, amount);
+    assert.equal(submissions()[0].data.tablewareStatus, tableware === '依据餐量提供' ? 1 : 0);
+    assert.equal(submissions()[0].data.tablewareNumber, tableware === '依据餐量提供' ? 2 : Number(tableware || 0));
+    assert.deepEqual(env.redirects, ['/pages/pay/index?orderId=8701']);
+  });
+}
+
 test('failed/empty/malformed trusted cart cannot submit stale cached amount and allows recovery', async () => {
   let trusted = { code: 401, msg: '合成价格读取未登录' };
   const env = harness({ respond: options => options.url.endsWith('/shoppingCart/list') ? trusted : response(options) });

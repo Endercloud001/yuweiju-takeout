@@ -44,10 +44,11 @@
 <view class="order_list_cont">
 <view class="box order_list">
 <view class="word_text">
-<text class="word_style">苍穹餐厅</text>
+<text class="word_style">余味居</text>
 </view>
 <view class="order-type">
 <view v-if="cartProblem" class="cart-problem" @tap="goBack">{{cartProblem}}，返回购物车</view>
+<view v-if="cartChange" class="cart-change">{{cartChange}}</view>
 <block v-for="(obj, index) in orderDataes" :key="index">
 <view class="type_item">
 <view class="dish_img">
@@ -103,7 +104,7 @@
 <view @tap="openPopuos('bottom')" >
 <uni-list >
 <uni-list-item class="uniListItem" :showArrow="true" title="餐具数量">
-<text  slot="footer">{{"已在店选择："+tablewareData}}</text>
+<text slot="footer">{{tablewareData}}</text>
 </uni-list-item>
 </uni-list>
 </view>
@@ -181,6 +182,13 @@ export default createCheckout(legacyDependencies());
 
 <style>
 @charset "UTF-8";
+.cart-change.data-v-0ca91b30 {
+  padding: 16rpx;
+  line-height: 1.6;
+  color: #6e1d20;
+  background: #fff5ed;
+  font-size: 26rpx;
+}
 /**
  * 这里是uni-app内置的常用样式变量
  *
