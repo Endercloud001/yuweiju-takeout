@@ -159,6 +159,20 @@ class OrderFulfillmentRulesTest {
         for(int s : new int[]{1,3,4,5,6}) {order(s);assertThrows(OrderBusinessException.class,()->service.reminder(21L,11L));}
         verifyNoInteractions(redis);
     }
+    @Test void simulatedReminderStillWorksWhenRedisIsUnavailable() {
+        order(Orders.TO_BE_CONFIRMED);
+        when(redis.opsForValue()).thenThrow(new IllegalStateException("Redis unavailable"));
+        assertDoesNotThrow(() -> service.reminder(21L, 11L));
+        verify(redis).opsForValue();
+    }
+
+    @Test void repetitionWithoutDetailsKeepsExistingCart() {
+        order(Orders.COMPLETED);
+        when(details.listForOrder(11L)).thenReturn(List.of());
+        assertThrows(OrderBusinessException.class, () -> service.repetition(21L, 11L));
+        verifyNoInteractions(carts);
+    }
+
     @Test void repetitionMissingOwnerDoesNotClearCart() {
         assertThrows(OrderBusinessException.class,()->service.repetition(21L,11L));
         verifyNoInteractions(carts,details);

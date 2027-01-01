@@ -275,6 +275,7 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
         if (order == null || !userId.equals(order.getUserId())) throw new OrderBusinessException("订单不存在");
 
         List<OrderDetail> details = listDetails(orderId);
+        if (details.isEmpty()) throw new OrderBusinessException("原订单没有商品，无法再来一单");
 
         shoppingCartService.clearForUser(userId);
 
@@ -293,7 +294,7 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
             c.setCreateTime(now);
             carts.add(c);
         }
-        if (!carts.isEmpty() && !shoppingCartService.saveBatch(carts)) {
+        if (!shoppingCartService.saveBatch(carts)) {
             throw new OrderBusinessException("购物车写入失败");
         }
     }
