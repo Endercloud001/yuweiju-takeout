@@ -20,7 +20,11 @@ public class AiAssistantDishCardVO {
     private BigDecimal price;
     /** imageUrl field. */
     private String imageUrl;
-    /** flavors field. */
+    /** 旧版卡片使用的去重选项。 */
     private List<String> flavors;
+    /** 按菜单顺序逐组选择，旧卡片可能没有该字段。 */
+    private List<FlavorGroup> flavorGroups;
+
+    public record FlavorGroup(String name, List<String> values) {}
 }
 

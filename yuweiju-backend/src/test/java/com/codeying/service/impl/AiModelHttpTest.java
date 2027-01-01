@@ -1,6 +1,7 @@
 package com.codeying.service.impl;
 
 import com.codeying.properties.AiModelHttpProperties;
+import com.codeying.properties.AiChatOptions;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.*;
@@ -19,6 +20,8 @@ class AiModelHttpTest {
     HttpServer server;
     ExecutorService executor;
     final AtomicInteger requests = new AtomicInteger();
+    volatile String requestPath;
+    volatile String requestModel;
     volatile int status = 200;
     volatile String response = "{\"choices\":[{\"message\":{\"content\":\"legit content\"}}]}";
     volatile int delayMs;
@@ -30,7 +33,8 @@ class AiModelHttpTest {
         server=HttpServer.create(new InetSocketAddress("127.0.0.1",0),0); server.setExecutor(executor);
         server.createContext("/v1/chat/completions", exchange -> {
             requests.incrementAndGet();
-            exchange.getRequestBody().readAllBytes(); // Task-owned fixture; no body retained or logged.
+            requestPath = exchange.getRequestURI().getPath();
+            requestModel = new ObjectMapper().readTree(exchange.getRequestBody()).path("model").asText();
             if (entered!=null) entered.countDown();
             try {
                 if (release!=null) release.await(2,TimeUnit.SECONDS);
@@ -50,13 +54,24 @@ class AiModelHttpTest {
     AiModelServiceImpl client(int timeout, int threshold, int coolDown) {
         var properties=new AiModelHttpProperties(); properties.setConnectTimeoutMs(100); properties.setReadTimeoutMs(timeout);
         properties.setFailureThreshold(threshold); properties.setCoolDownMs(coolDown);
-        return new AiModelServiceImpl(new ObjectMapper(),properties,"http://127.0.0.1:"+server.getAddress().getPort(),
-                "fixture-only", "/v1/chat/completions", "fixture",0.7,512);
+        return new AiModelServiceImpl(new ObjectMapper(),properties,"http://127.0.0.1:"+server.getAddress().getPort()+"/",
+                "fixture-only", "/v1/chat/completions", new AiChatOptions("fixture",0.7,512));
     }
     @Test void validContentUsesOneOutboundRequest() {
         assertEquals("legit content",client(1000,3,100).chat("fixture","fixture")); assertEquals(1,requests.get());
+        assertEquals("/v1/chat/completions", requestPath);
+        assertEquals("fixture", requestModel);
+    }
+    @Test void missingKeyDoesNotContactUpstream() {
+        var model = new AiModelServiceImpl(new ObjectMapper(), new AiModelHttpProperties(),
+                "http://127.0.0.1:" + server.getAddress().getPort(), "", "v1/chat/completions",
+                new AiChatOptions("fixture", 0.7, 512));
+        assertThrows(IllegalStateException.class, () -> model.chat("system", "user"));
+        assertEquals(0, requests.get());
     }
     @ParameterizedTest @ValueSource(strings={"not JSON", "{}", "[]", "{\"choices\":[]}", "{\"choices\":[{}]}",
+            "{\"choices\":[{\"message\":{\"content\":\"cut off\"},\"finish_reason\":\"length\"}]}",
+            "{\"choices\":[{\"message\":{\"content\":\"text\"}",
             "{\"choices\":[{\"message\":{\"content\":42}}]}", "{\"choices\":[{\"message\":{\"content\":\" \"}}]}",
             "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]} {}",
             "```json\n{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}\n```"})

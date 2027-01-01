@@ -36,7 +36,7 @@ spring:
       api-key: ${DEEPSEEK_API_KEY:}
       chat:
         options:
-          model: deepseek-chat
+          model: ${DEEPSEEK_MODEL:}
           temperature: 0.7
           max-tokens: 512
         completions-path: /v1/chat/completions

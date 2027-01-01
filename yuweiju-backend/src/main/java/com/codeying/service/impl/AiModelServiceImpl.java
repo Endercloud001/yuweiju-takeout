@@ -1,12 +1,12 @@
 package com.codeying.service.impl;
 
+import com.codeying.properties.AiChatOptions;
 import com.codeying.properties.AiModelHttpProperties;
 import com.codeying.service.AiModelService;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.http.*;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -19,14 +19,10 @@ import java.util.concurrent.TimeUnit;
 
 /** OpenAI-compatible model HTTP transport; no implicit retries or upstream response logging. */
 @Service
-@EnableConfigurationProperties(AiModelHttpProperties.class)
 public class AiModelServiceImpl implements AiModelService {
-    private final String baseUrl;
+    private final String endpoint;
     private final String apiKey;
-    private final String completionsPath;
-    private final String model;
-    private final double temperature;
-    private final int maxTokens;
+    private final AiChatOptions options;
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final int failureThreshold;
@@ -43,16 +39,11 @@ public class AiModelServiceImpl implements AiModelService {
             @Value("${spring.ai.openai.base-url:https://api.deepseek.com}") String baseUrl,
             @Value("${spring.ai.openai.api-key:}") String apiKey,
             @Value("${spring.ai.openai.chat.completions-path:/v1/chat/completions}") String completionsPath,
-            @Value("${spring.ai.openai.chat.options.model:deepseek-chat}") String model,
-            @Value("${spring.ai.openai.chat.options.temperature:0.7}") double temperature,
-            @Value("${spring.ai.openai.chat.options.max-tokens:512}") int maxTokens) {
+            AiChatOptions options) {
         this.objectMapper = objectMapper;
-        this.baseUrl = baseUrl;
+        this.endpoint = baseUrl.trim().replaceFirst("/+$", "") + "/" + completionsPath.trim().replaceFirst("^/+", "");
         this.apiKey = apiKey;
-        this.completionsPath = completionsPath;
-        this.model = model;
-        this.temperature = temperature;
-        this.maxTokens = maxTokens;
+        this.options = options;
         if (bounds.getConnectTimeoutMs() < 1 || bounds.getReadTimeoutMs() < 1
                 || bounds.getFailureThreshold() < 1 || bounds.getCoolDownMs() < 1) {
             throw new IllegalArgumentException("Model HTTP bounds must be positive");
@@ -74,17 +65,21 @@ public class AiModelServiceImpl implements AiModelService {
             headers.setContentType(MediaType.APPLICATION_JSON);
             headers.setBearerAuth(apiKey.trim());
             Map<String, Object> body = Map.of(
-                    "model", model, "temperature", temperature, "max_tokens", maxTokens,
+                    "model", options.model(), "temperature", options.temperature(), "max_tokens", options.maxTokens(),
                     "messages", List.of(
                             Map.of("role", "system", "content", systemPrompt == null ? "" : systemPrompt),
                             Map.of("role", "user", "content", userPrompt == null ? "" : userPrompt)));
-            ResponseEntity<String> response = restTemplate.exchange(baseUrl.trim() + completionsPath.trim(),
+            ResponseEntity<String> response = restTemplate.exchange(endpoint,
                     HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
             JsonNode root = objectMapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(response.getBody());
             if (root == null || !root.isObject()) throw new IllegalStateException("Invalid model envelope");
             JsonNode choices = root.path("choices");
             if (!choices.isArray() || choices.isEmpty()) throw new IllegalStateException("Missing model choices");
-            JsonNode content = choices.get(0).path("message").path("content");
+            JsonNode first = choices.get(0);
+            if ("length".equals(first.path("finish_reason").asText())) {
+                throw new IllegalStateException("Truncated model response");
+            }
+            JsonNode content = first.path("message").path("content");
             if (!content.isTextual() || !StringUtils.hasText(content.textValue())) {
                 throw new IllegalStateException("Missing model content");
             }

@@ -3,9 +3,11 @@ package com.codeying.service.impl;
 import com.codeying.dto.common.ai_assistant.AiAssistantMessageSendDTO;
 import com.codeying.entity.*;
 import com.codeying.mapper.*;
+import com.codeying.properties.AiChatOptions;
 import com.codeying.service.*;
 import com.codeying.vo.common.ai_assistant.AiAssistantSendReplyVO;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.math.BigDecimal;
 import java.util.*;
@@ -35,6 +37,7 @@ final class AiAssistantTestFixture {
     AiAssistantTestFixture() {
         session.setId(71L); session.setUserId(1L); session.setStatus(AiAssistantSession.STATUS_OPEN); session.setCreateTime(new Date());
         when(sessions.selectById(71L)).thenReturn(session);
+        when(messages.insert(any(AiAssistantMessage.class))).thenReturn(1);
         when(sessions.updateReplyState(anyLong(), anyLong(), anyString(), nullable(String.class), any())).thenReturn(1);
         when(dishes.listOnSaleCandidates(200)).thenAnswer(call -> catalog.stream().filter(d -> d.getStatus() == 1).toList());
         when(dishes.listOnSaleByIds(anyList())).thenAnswer(call -> {
@@ -47,7 +50,8 @@ final class AiAssistantTestFixture {
         });
         when(model.chat(anyString(), anyString())).thenReturn(valid("28,23"));
         service = new AiAssistantApplicationServiceImpl(sessions, messages, categories, dishes, flavors, addresses,
-                orders, details, users, weather, analysis, observation, model, new ObjectMapper());
+                orders, details, users, weather, analysis, observation, model,
+                new AiChatOptions("fixture-model", 0.7, 512), mock(PlatformTransactionManager.class), new ObjectMapper());
     }
 
     AiAssistantSendReplyVO send(String content) { return service.sendMessage(1L, body(content)); }

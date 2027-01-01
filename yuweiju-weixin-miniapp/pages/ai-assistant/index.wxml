@@ -1,11 +1,12 @@
 ﻿<view class="ai-page">
   <view class="ai-header">
     <text class="ai-title">AI 智能助手</text>
-    <text class="ai-subtitle">同一用户对话每日清空一次</text>
+    <text class="ai-subtitle">显示今天的对话，菜卡按当前菜单更新</text>
   </view>
 
-  <scroll-view class="ai-list" scroll-y="true" scroll-with-animation="true" scroll-top="{{scrollTop}}">
-    <view class="ai-load" wx:if="{{hasMore}}" bindtap="loadMore">加载更多</view>
+  <scroll-view class="ai-list" scroll-y="true" scroll-into-view="{{scrollTarget}}">
+    <view class="ai-load" wx:if="{{historyError}}" bindtap="loadMore">{{historyError}}，点击重试</view>
+    <view class="ai-load" wx:elif="{{hasMore}}" bindtap="loadMore">{{loading?'加载中…':'加载更多'}}</view>
     <block wx:for="{{messages}}" wx:for-item="msg" wx:key="id">
       <view class="ai-message {{msg.senderType === 1 ? 'user' : msg.senderType === 2 ? 'ai' : 'system'}}">
         <view class="ai-bubble" wx:if="{{msg.senderType !== 3}}">
@@ -25,6 +26,7 @@
         </view>
       </view>
     </block>
+    <view wx:if="{{messages.length}}" id="end-{{messages[messages.length - 1].id}}" style="height: 1px"></view>
     <view class="ai-empty" wx:if="{{!messages.length}}">和我聊聊您想吃什么吧</view>
   </scroll-view>
 
@@ -37,6 +39,6 @@
       maxlength="2000"
       show-confirm-bar="false"
     />
-    <button class="ai-send" bindtap="sendInputMessage" disabled="{{sending}}">发送</button>
+    <button class="ai-send" bindtap="sendInputMessage" disabled="{{sending || !sessionId}}">发送</button>
   </view>
 </view>
