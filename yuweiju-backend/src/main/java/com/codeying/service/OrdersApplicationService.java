@@ -126,6 +126,10 @@ public interface OrdersApplicationService {
      * @param orderId positive stored ID; missing/invalid state throws OrderBusinessException
      */
     void markPaid(Long orderId);
+
+    /** 仅取消启用分界后已到期且仍未付款的订单，返回本次变更数。 */
+    int expireUnpaidOrders();
+
     /**
      * 仅待接单→已接单；缺单/错误状态/并发冲突失败。
      *

@@ -35,6 +35,15 @@ UTF-8、4 空格，类 UpperCamelCase、成员 lowerCamelCase、常量 UPPER_SNA
 
 HTTP/WebSocket、用户/管理员 scope、登录归属、模拟支付和上传继续保留安全措施。搬层逐项核对权限未丢失。真实支付、证书轮换和正式发布按专项授权及安全方案核验，历史设想不当作已实现能力。
 
+## 新订单的 15 分钟时限
+
+未配置 `order.payment-expiry.after-id` 时保持旧行为。启用前先让小程序更新到 [#82](https://github.com/Endercloud001/yuweiju-takeout/issues/82) 的三页版本，旧页面会在倒计时归零后调用主动取消。
+
+1. 暂停提交新单，等在途提交结束。对目标库执行一次 `SELECT COALESCE(MAX(id), 0) FROM orders`，把返回值固定为所有实例共用的 `order.payment-expiry.after-id`，重启时沿用同一值。仅空库可用 0。
+2. 重启并恢复提交。分界以内的订单照旧。新订单的下单时间、付款时间和扫描截止时间用同一时钟，精度为秒。付款拿到行锁后再核对时间，第 900 秒起不能付款。
+3. [定时任务](../../yuweiju-backend/src/main/java/com/codeying/task/OrderExpiryTask.java)默认每 30 秒检查一次，只把到期、状态 1 且未付款的订单改为 6。两个客户端都关闭也会执行。两次扫描之间可能短暂显示「支付时间已到」。主动取消 1、2 的规则保留。
+4. 停用时移除该配置并重启所有实例，同时关闭到期扫描和付款时间限制。已取消或已支付的订单保留原状态。无需改表或回填旧数据。
+
 ## 验证与评审例子
 
 工作目录 `yuweiju-backend/`，按改动执行 `mvn test` 或受影响测试，构建执行 `mvn package`。检查是否经真实 SQL/Spring 代理，Mockito 不能证明数据库事务。普通测试围绕金额、权限、查询/分页、空数据、事务失败及依赖降级，不锁定私有方法、行数或 Wrapper 字符串。

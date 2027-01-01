@@ -30,7 +30,8 @@ class TrustedOrderChargingTest {
     final OrdersApplicationServiceImpl service = new OrdersApplicationServiceImpl(orders, details,
             dishes, meals, carts, addresses, users,
             mock(ShopProperties.class), mock(BaiduMapProperties.class), mock(BaiduMapUtil.class),
-            mock(StringRedisTemplate.class), mock(AnalysisObservationService.class), mock(OrderRiskService.class), mock(OrdersMapper.class), shopStatus);
+            mock(StringRedisTemplate.class), mock(AnalysisObservationService.class), mock(OrderRiskService.class), mock(OrdersMapper.class), shopStatus,
+            java.time.Clock.systemUTC(), -1);
 
     ShoppingCart item(String price, Integer count) {
         var c = new ShoppingCart(); c.setId(1L); c.setUserId(7L); c.setDishId(10L);

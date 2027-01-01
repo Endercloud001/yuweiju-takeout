@@ -31,11 +31,41 @@ class OrderFulfillmentRulesTest {
     OrdersApplicationService service;
 
     @BeforeEach void setup() {
+        configure(java.time.Clock.systemUTC(), -1);
+    }
+
+    private void configure(java.time.Clock clock, long afterId) {
         when(shopStatus.getStatus()).thenReturn(1);
         service = new OrdersApplicationServiceImpl(stored, details, mock(DishService.class),
                 mock(SetmealService.class), carts, mock(AddressBookService.class), users,
                 new ShopProperties(), new BaiduMapProperties(), mock(BaiduMapUtil.class),
-                redis, mock(AnalysisObservationService.class), risk, mapper, shopStatus);
+                redis, mock(AnalysisObservationService.class), risk, mapper, shopStatus, clock, afterId);
+    }
+    @Test void expiryUsesSameCutoffForPaymentAndCleanup() {
+        var now = java.time.Instant.parse("2026-12-31T10:00:00Z");
+        configure(java.time.Clock.fixed(now, java.time.ZoneOffset.UTC), 10);
+        var pending = order(1);
+        when(mapper.lockForPayment(11L, null)).thenReturn(pending);
+        when(mapper.payPending(eq(11L), isNull(), any())).thenReturn(1);
+        pending.setOrderTime(java.util.Date.from(now.minusSeconds(899)));
+        service.markPaid(11L);
+        for (int seconds : new int[]{900, 901}) {
+            pending.setOrderTime(java.util.Date.from(now.minusSeconds(seconds)));
+            assertThrows(OrderBusinessException.class, () -> service.markPaid(11L));
+        }
+        verify(mapper, times(1)).payPending(11L, null, java.util.Date.from(now));
+        service.expireUnpaidOrders();
+        verify(mapper).expireUnpaid(10, java.util.Date.from(now.minusSeconds(900)), java.util.Date.from(now));
+    }
+
+    @Test void legacyOrdersAndDisabledTaskAreUntouched() {
+        assertEquals(0, service.expireUnpaidOrders());
+        verifyNoInteractions(mapper);
+        configure(java.time.Clock.systemUTC(), 11);
+        order(1).setOrderTime(new java.util.Date(0));
+        when(mapper.payPending(eq(11L), isNull(), any())).thenReturn(1);
+        service.markPaid(11L);
+        verify(mapper, never()).lockForPayment(any(), any());
     }
     Orders order(int status) {
         Orders o = new Orders(); o.setId(11L); o.setUserId(21L); o.setStatus(status);

@@ -70,7 +70,7 @@ class OrdersApplicationRiskIntegrationTest {
                 baiduMapUtil,
                 stringRedisTemplate,
                 analysisObservationService,
-                orderRiskService, ordersMapper, shopStatus
+                orderRiskService, ordersMapper, shopStatus, java.time.Clock.systemUTC(), -1
         );
     }
 
