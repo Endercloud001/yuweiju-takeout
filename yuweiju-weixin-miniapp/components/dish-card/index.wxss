@@ -38,8 +38,14 @@
   display: flex;
   gap: 8rpx;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   margin-bottom: 10rpx;
+}
+
+.flavor-name {
+  font-size: 24rpx;
+  color: #666;
+  margin-right: 4rpx;
 }
 
 .flavor-tag {
@@ -85,6 +91,7 @@
 
 .qty-btn {
   width: 50rpx;
+  padding: 0;
   height: 50rpx;
   line-height: 50rpx;
   border-radius: 8rpx;
@@ -120,6 +127,11 @@
 .primary-btn {
   background: #6e1d20;
   color: #fff;
+}
+
+.dish-progress {
+  font-size: 24rpx;
+  color: #6e1d20;
 }
 
 .added-status {
