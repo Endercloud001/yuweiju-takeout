@@ -19,7 +19,8 @@ function template(name) {
 function nodes(tree) {
   if (!tree) return [];
   if (Array.isArray(tree)) return tree.flatMap(nodes);
-  return [tree, ...nodes(tree.children)];
+  // Popup slots live on the async placeholder until uni-popup is mounted.
+  return [tree, ...nodes(tree.children || tree.asyncMeta?.children)];
 }
 function text(tree) { return nodes(tree).map(node => node.text || '').join('').trim(); }
 function hasClass(node, name) {
@@ -269,9 +270,9 @@ test('actual detail SFC retains cancellation precedence, status buttons and even
       [1, false, ['取消订单', '立即支付', '再来一单'], '等待支付'],
       [1, true, ['取消订单', '再来一单'], '支付时间已到'],
       [2, true, ['取消订单', '催单', '再来一单'], '等待商户接单'],
-      [3, true, ['取消订单', '再来一单'], '商家已接单'],
-      [4, true, ['取消订单', '再来一单'], '订单派送中'],
-      [5, false, ['申请退款', '再来一单'], '订单已完成'],
+      [3, true, ['协商取消', '再来一单'], '商家已接单'],
+      [4, true, ['协商取消', '再来一单'], '订单派送中'],
+      [5, false, ['售后说明', '再来一单'], '订单已完成'],
       [6, false, ['再来一单'], '订单已取消'],
       [7, false, [], '']
     ]) {
@@ -288,9 +289,23 @@ test('actual detail SFC retains cancellation precedence, status buttons and even
         assert.equal(env.requests.at(-1).method, 'PUT');
       }
       if (status === 3 || status === 4) {
-        const count = env.requests.length; tap(button(actions, '取消订单'));
+        const count = env.requests.length; tap(button(actions, '协商取消'));
         assert.equal(env.requests.length, count);
-        assert.equal(page.textTip, '请联系商家进行取消！');
+        assert.match(page.textTip, /联系商家/);
+      }
+      if (status === 5) {
+        const count = env.requests.length;
+        tap(button(actions, '售后说明'));
+        assert.match(page.textTip, /模拟支付.*没有真实扣款/);
+        assert.equal(env.requests.length, count);
+        tap(nodes(render(page)).find(node => text(node) === '联系人工客服' && node.data?.on?.tap));
+        assert.deepEqual(env.redirects, ['/pages/customer-service/index']);
+        assert.deepEqual(env.phones, []);
+      }
+      if (status === 6) {
+        page.orderDetailsData.payStatus = 2;
+        assert.match(text(render(page)), /没有真实扣款/);
+        assert.doesNotMatch(text(render(page)), /退款成功/);
       }
     }
   } finally { page.$destroy(); }

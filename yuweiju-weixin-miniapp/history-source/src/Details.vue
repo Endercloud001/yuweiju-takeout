@@ -26,7 +26,7 @@
 <view class="againBtn">
 <block v-if="orderDetailsData.status===1||orderDetailsData.status===2||orderDetailsData.status===3||orderDetailsData.status===4">
 <button class="new_btn" type="default" @tap="handleCancel('center', orderDetailsData)">
-取消订单</button>
+{{orderDetailsData.status<=2?'取消订单':'协商取消'}}</button>
 </block>
 <block v-if="!timeout&&orderDetailsData.status===1">
 <button class="new_btn btn" type="default" @tap="handlePay(orderDetailsData.id)">
@@ -37,8 +37,8 @@
 催单</button>
 </block>
 <block v-if="orderDetailsData.status==5">
-<button class="new_btn" type="default" @tap="handleRefund('center')">
-申请退款</button>
+<button class="new_btn" type="default" @tap="showAfterSale('center')">
+售后说明</button>
 </block>
 <block v-if="orderDetailsData.status!==7">
 <button class="new_btn" type="default" @tap="oneMoreOrder(orderDetailsData.id)">
@@ -57,15 +57,13 @@
 <view class="box timeTip">
 <view class="icon moneyIcon">
 </view>
-您的订单已<text>
-退款成功</text>
-。</view>
+本单为模拟支付，没有真实扣款。</view>
 </block>
 <view class="box order_list_cont">
 <view class="order_list">
 <view class="word_text">
 <text class="word_style">
-苍穹餐厅</text>
+余味居</text>
 </view>
 <view class="order-type">
 <block v-for="(obj, index) in orderDataes" :key="index">
@@ -126,7 +124,7 @@
 </view>
 </view>
 <view class="box contactMerchant">
-<view @tap="handlePhone('bottom')">
+<view class="contact-action" @tap="handlePhone('bottom')">
 <view class="phoneIcon">
 </view>
 联系商家</view>
@@ -195,9 +193,9 @@
 <block v-else>
 <view class="btn">
 <view @tap="closePopupInfo()">
-先等等</view>
-<view @tap="handlePhone('bottom')">
-拨打电话</view>
+关闭</view>
+<view class="contact-action" @tap="handlePhone('bottom')">
+{{phone?'拨打电话':'联系人工客服'}}</view>
 </view>
 </block>
 </view>
@@ -207,7 +205,7 @@
 <view class="popup-content">
 <view>
 {{phone}}</view>
-<view @tap="call()">
+<view class="call-confirm" @tap="call()">
 呼叫</view>
 <view @tap="closePopup()" class="closePopup">
 取消</view>
