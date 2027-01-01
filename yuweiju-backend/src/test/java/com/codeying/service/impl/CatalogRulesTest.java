@@ -23,11 +23,12 @@ class CatalogRulesTest {
         var setmeals = mock(SetmealService.class);
         var app = new CategoryApplicationServiceImpl(categories, dishes, setmeals);
         var c = new Category(); c.setId(10L); c.setType(1);
-        when(categories.getById(10L)).thenReturn(c);
+        when(categories.findByIdForUpdate(10L)).thenReturn(c);
         when(dishes.countByCategory(10L)).thenReturn(1L);
         assertThrows(CategoryBusinessException.class, () -> app.delete(1L, 10L));
         verify(categories, never()).removeById(10L);
         c.setType(2);
+        when(dishes.countByCategory(10L)).thenReturn(0L);
         when(setmeals.countByCategory(10L)).thenReturn(1L);
         assertThrows(CategoryBusinessException.class, () -> app.delete(1L, 10L));
     }

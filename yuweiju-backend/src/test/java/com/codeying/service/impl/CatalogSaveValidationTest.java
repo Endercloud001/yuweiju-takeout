@@ -31,8 +31,8 @@ class CatalogSaveValidationTest {
     @BeforeEach void fixtures() {
         when(dishes.save(any(Dish.class))).thenAnswer(call -> { call.<Dish>getArgument(0).setId(10L); return true; });
         when(meals.save(any(Setmeal.class))).thenAnswer(call -> { call.<Setmeal>getArgument(0).setId(20L); return true; });
-        Category dc = new Category(); dc.setType(1); when(categories.getById(1L)).thenReturn(dc);
-        Category mc = new Category(); mc.setType(2); when(categories.getById(2L)).thenReturn(mc);
+        Category dc = new Category(); dc.setType(1); when(categories.findByIdForShare(1L)).thenReturn(dc);
+        Category mc = new Category(); mc.setType(2); when(categories.findByIdForShare(2L)).thenReturn(mc);
         Dish dish = new Dish(); dish.setId(10L); dish.setCategoryId(1L); dish.setPrice(BigDecimal.TEN); dish.setStatus(0);
         when(dishes.getById(10L)).thenReturn(dish);
         Setmeal meal = new Setmeal(); meal.setId(20L); meal.setCategoryId(2L); meal.setPrice(BigDecimal.TEN);
@@ -73,6 +73,30 @@ class CatalogSaveValidationTest {
     @Test void rejectsMissingAndWrongCategoryOnCreateAndUpdate() {
         for(long id:List.of(99L,3L)) { var d=dish(); var m=meal(); d.setCategoryId(id); m.setCategoryId(id); reject(d,m); }
         var d=dish(); var m=meal(); d.setCategoryId(2L); m.setCategoryId(1L); reject(d,m);
+    }
+    @Test void locksTargetCategoryBeforeCreatingOrMovingProducts() {
+        var dish = dish();
+        var meal = meal();
+        var order = inOrder(categories, dishes, meals);
+        dishApp.create(1L, dish);
+        mealApp.create(1L, meal);
+        order.verify(categories).findByIdForShare(1L);
+        order.verify(dishes).save(any(Dish.class));
+        order.verify(categories).findByIdForShare(2L);
+        order.verify(meals).save(any(Setmeal.class));
+
+        var food = new Category(); food.setType(1);
+        var combo = new Category(); combo.setType(2);
+        when(categories.findByIdForShare(3L)).thenReturn(food);
+        when(categories.findByIdForShare(4L)).thenReturn(combo);
+        dish.setCategoryId(3L);
+        meal.setCategoryId(4L);
+        dishApp.update(1L, dish);
+        mealApp.update(1L, meal);
+        order.verify(categories).findByIdForShare(3L);
+        order.verify(dishes).updateById(any(Dish.class));
+        order.verify(categories).findByIdForShare(4L);
+        order.verify(meals).updateById(any(Setmeal.class));
     }
     @Test void rejectsEveryBadDetailWithoutFilteringOrDeleting() {
         List<List<SetmealDishDTO>> cases = new ArrayList<>();
