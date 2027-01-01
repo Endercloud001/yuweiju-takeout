@@ -43,6 +43,7 @@ const noteValue = computed(() => {
 })
 
 const riskDecisionLabel = computed(() => {
+  if (detail.value?.decisionStatus === null) return '复核暂不可用'
   const status = (detail.value?.decisionStatus || '').toUpperCase()
   if (status === 'APPROVE') return '已通过'
   if (status === 'REJECT') return '已驳回'

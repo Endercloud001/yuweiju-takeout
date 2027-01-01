@@ -816,16 +816,7 @@ public class OrderRiskServiceImpl implements OrderRiskService {
             return result;
         }
 
-        Map<Long, String> feedbackDecisionMap = new HashMap<>();
-        for (List<Long> batch : batchIds(orderIds, 500)) {
-            List<OrderRiskFeedback> feedbackRows = orderRiskFeedbackMapper.findForOrders(batch);
-            for (OrderRiskFeedback row : feedbackRows) {
-                if (row == null || row.getOrderId() == null || !StringUtils.hasText(row.getDecision())) {
-                    continue;
-                }
-                feedbackDecisionMap.putIfAbsent(row.getOrderId(), row.getDecision().trim().toLowerCase());
-            }
-        }
+        Map<Long, String> feedbackDecisionMap = findLatestFeedbackDecisions(orderIds);
 
         for (Long orderId : orderIds) {
             String decision = feedbackDecisionMap.get(orderId);
@@ -1025,7 +1016,8 @@ public class OrderRiskServiceImpl implements OrderRiskService {
         return FEATURE_NAMES.stream().allMatch(name -> features.get(name) instanceof Number n && Double.isFinite(n.doubleValue()));
     }
 
-    private long countExplicitFeedback(List<Long> ids) {
+    @Override
+    public Map<Long, String> findLatestFeedbackDecisions(List<Long> ids) {
         Map<Long, String> latest = new HashMap<>();
         for (List<Long> batch : batchIds(ids, 500)) {
             for (OrderRiskFeedback row : orderRiskFeedbackMapper.findForOrders(batch)) {
@@ -1034,7 +1026,12 @@ public class OrderRiskServiceImpl implements OrderRiskService {
                 }
             }
         }
-        return latest.values().stream().filter(d -> "approve".equals(d) || "reject".equals(d)).count();
+        return latest;
+    }
+
+    private long countExplicitFeedback(List<Long> ids) {
+        return findLatestFeedbackDecisions(ids).values().stream()
+                .filter(d -> "approve".equals(d) || "reject".equals(d)).count();
     }
 
     private double[] toFeatureVector(Map<String, Object> features) {

@@ -52,6 +52,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -505,12 +506,23 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
             riskMap = orderRiskService.findLatestByOrderIds(orderIds);
         } catch (RuntimeException failure) {
             log.warn("Optional order risk lookup unavailable for orderIds={}", orderIds, failure);
-            records.forEach(this::markRiskUnavailable);
-            return;
+            riskMap = Map.of();
+        }
+        Map<Long, String> decisions;
+        try {
+            decisions = orderRiskService.findLatestFeedbackDecisions(orderIds);
+        } catch (RuntimeException failure) {
+            log.warn("Optional feedback lookup unavailable for orderIds={}", orderIds, failure);
+            decisions = null;
         }
         for (com.codeying.vo.admin.order.OrderVO vo : records) {
+            OrderRiskResult riskResult = riskMap.get(vo.getId());
+            if (decisions != null) {
+                String decision = decisions.get(vo.getId());
+                if (decision == null && riskResult != null) decision = riskResult.getDecisionStatus();
+                vo.setDecisionStatus(StringUtils.hasText(decision) ? decision.toUpperCase(Locale.ROOT) : "PENDING");
+            }
             try {
-                OrderRiskResult riskResult = riskMap.get(vo.getId());
                 if (riskResult == null) {
                     markRiskUnavailable(vo);
                     continue;

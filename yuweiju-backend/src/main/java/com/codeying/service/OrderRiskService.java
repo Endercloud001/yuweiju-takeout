@@ -30,6 +30,9 @@ public interface OrderRiskService {
      */
     Map<Long, OrderRiskResult> findLatestByOrderIds(Collection<Long> orderIds);
 
+    /** 每单最新的人工决定，沿用反馈表的 approve、reject、review。 */
+    Map<Long, String> findLatestFeedbackDecisions(List<Long> orderIds);
+
     /**
      * Build lightweight reason summary for page list.
      *

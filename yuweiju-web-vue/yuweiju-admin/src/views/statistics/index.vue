@@ -79,6 +79,10 @@ const timeOptions = [
 type TimeRangeValue = (typeof timeOptions)[number]['value']
 
 const selectedTime = ref<TimeRangeValue>('month')
+let statisticsRead = 0
+let analysisRead = 0
+let disposed = false
+const statisticsError = ref('')
 const loading = ref(false)
 const analysisLoading = ref(false)
 
@@ -148,17 +152,15 @@ const heatInsights = computed<HeatInsightItem[]>(() => {
   })
 })
 
-const hasFallback = computed(() => {
-  if (analysisError.value) return true
-  if (heatInsights.value.length === 0) return true
-  return heatInsights.value.some((item) => item.fallback)
-})
+const hasFallback = computed(() => heatInsights.value.some((item) => item.fallback))
 
 const analysisVersion = computed(() => heatInsights.value[0]?.version || userClustersRaw.value[0]?.modelVersion || '--')
 const analysisWindow = computed(() => heatInsights.value[0]?.window || '--')
 const dataCutoffDate = computed(() => query.end || '--')
 const dataSourceStatus = computed(() => {
+  if (analysisLoading.value) return '查询中'
   if (analysisError.value) return '分析接口异常'
+  if (!heatInsights.value.length && !userClustersRaw.value.length) return '暂无分析结果'
   if (hasFallback.value) return '当前使用兜底逻辑'
   return '分析结果表'
 })
@@ -295,45 +297,75 @@ function buildReason(item: HeatPredictionItem, explain: HeatExplainPayload) {
   return fragments.join(' · ')
 }
 
-async function fetchAllData() {
+function fetchAllData() {
+  Object.assign(query, getDateRange())
+  fetchStatistics()
+  fetchAnalysis()
+}
+
+async function fetchStatistics() {
+  const read = ++statisticsRead
+  const range = { ...query }
   loading.value = true
+  statisticsError.value = ''
+  turnoverData.value = null
+  userData.value = null
+  ordersData.value = null
+  top10Data.value = null
+  for (const chart of [revenueChart, userChart, orderChart, salesChart]) chart?.clear()
+  try {
+    const [turnover, users, orders, top10] = await Promise.all([
+      getTurnoverStatistics(range),
+      getUserStatistics(range),
+      getOrdersStatistics(range),
+      getTop10(range),
+    ])
+    if (read !== statisticsRead) return
+    turnoverData.value = turnover.data
+    userData.value = users.data
+    ordersData.value = orders.data
+    top10Data.value = top10.data
+    updateRevenueChart()
+    updateUserChart()
+    updateOrderChart()
+    updateSalesChart()
+  } catch (error) {
+    if (read === statisticsRead) statisticsError.value = error instanceof Error ? error.message : '获取统计数据失败'
+  } finally {
+    if (read === statisticsRead) loading.value = false
+  }
+}
+
+async function fetchAnalysis() {
+  const read = ++analysisRead
+  const date = analysisQueryDate.value
   analysisLoading.value = true
   analysisError.value = ''
+  heatPredictionRaw.value = []
+  userClustersRaw.value = []
+  offlineMetrics.value = {}
+  activeClusterId.value = null
+  clusterDialogVisible.value = false
+  clusterChart?.clear()
   try {
-    const { begin, end } = getDateRange()
-    query.begin = begin
-    query.end = end
-    const analysisDate = analysisTargetDate.value || end
-
-    const [turnoverRes, userRes, ordersRes, top10Res, heatRes, clusterRes, offlineRes] = await Promise.all([
-      getTurnoverStatistics(query),
-      getUserStatistics(query),
-      getOrdersStatistics(query),
-      getTop10(query),
-      getHeatPredictionList({ date: analysisDate, limit: 20 }),
-      getUserClusterList({ date: analysisDate, limit: 100 }),
-      getOfflineMetrics(analysisDate),
+    const [heat, clusters, metrics] = await Promise.all([
+      getHeatPredictionList({ date, limit: 20 }),
+      getUserClusterList({ date, limit: 100 }),
+      getOfflineMetrics(date),
     ])
-
-    turnoverData.value = turnoverRes.data
-    userData.value = userRes.data
-    ordersData.value = ordersRes.data
-    top10Data.value = top10Res.data
-    heatPredictionRaw.value = heatRes.data
-    userClustersRaw.value = clusterRes.data
-    offlineMetrics.value = offlineRes.data
-
-    await hydrateClusterDishNames()
-
-    window.setTimeout(() => {
-      updateCharts()
-    }, 80)
+    if (read !== analysisRead) return
+    const names = await clusterDishNames(clusters.data ?? [])
+    if (read !== analysisRead) return
+    clusterDishNameMap.value = names
+    heatPredictionRaw.value = heat.data ?? []
+    userClustersRaw.value = clusters.data ?? []
+    offlineMetrics.value = metrics.data ?? {}
+    activeClusterId.value = clusterProfiles.value[0]?.clusterId ?? null
+    updateClusterChart()
   } catch (error) {
-    analysisError.value = error instanceof Error ? error.message : '获取分析数据失败'
-    ElMessage.error('获取统计数据失败')
+    if (read === analysisRead) analysisError.value = error instanceof Error ? error.message : '获取分析数据失败'
   } finally {
-    loading.value = false
-    analysisLoading.value = false
+    if (read === analysisRead) analysisLoading.value = false
   }
 }
 
@@ -389,16 +421,19 @@ async function handleRunRiskTraining() {
 
 async function handleRunAnalysisTraining() {
   if (analysisTrainingLoading.value) return
+  const date = analysisQueryDate.value
   analysisTrainingLoading.value = true
   try {
     trainingError.value = ''
     analysisRun.value = null
-    const result = await runAnalysisTraining({ date: analysisQueryDate.value })
+    const result = await runAnalysisTraining({ date })
+    if (disposed || date !== analysisQueryDate.value) return
     analysisRun.value = result.data
     if (result.data.status === 'COMPLETE') ElMessage.success('分析执行完成，请核对阶段与效果指标')
     else ElMessage.warning('分析部分完成，请核对阶段原因')
-    await fetchAllData()
+    await fetchAnalysis()
   } catch (error) {
+    if (disposed || date !== analysisQueryDate.value) return
     if (error instanceof ApiError && error.response.data) analysisRun.value = error.response.data as AnalysisRun
     trainingError.value = error instanceof Error ? error.message : '热度分析执行失败'
     ElMessage.error(trainingError.value)
@@ -423,17 +458,12 @@ function handleRiskModelRowClick(row: OrderRiskModelMeta) {
   selectedRiskModelVersion.value = row.modelVersion
 }
 
-async function hydrateClusterDishNames() {
+async function clusterDishNames(clusters: UserClusterItem[]) {
   const dishIds = Array.from(
     new Set(
-      userClustersRaw.value.flatMap((item) => item.topDishIds || []).filter((dishId) => Number.isFinite(dishId)),
+      clusters.flatMap((item) => item.topDishIds || []).filter((dishId) => Number.isFinite(dishId)),
     ),
   ).slice(0, 15)
-
-  if (dishIds.length === 0) {
-    clusterDishNameMap.value = {}
-    return
-  }
 
   const entries = await Promise.all(
     dishIds.map(async (dishId) => {
@@ -445,7 +475,7 @@ async function hydrateClusterDishNames() {
       }
     }),
   )
-  clusterDishNameMap.value = Object.fromEntries(entries)
+  return Object.fromEntries(entries)
 }
 
 async function handleExport() {
@@ -479,14 +509,6 @@ function initCharts() {
   }
 }
 
-function updateCharts() {
-  updateRevenueChart()
-  updateUserChart()
-  updateOrderChart()
-  updateSalesChart()
-  updateClusterChart()
-}
-
 function updateRevenueChart() {
   if (!revenueChart || !turnoverData.value) return
   const dateList = splitList(turnoverData.value.dateList)
@@ -515,7 +537,8 @@ function updateRevenueChart() {
         name: '营业额（元）',
         type: 'line',
         smooth: false,
-        symbol: 'none',
+        symbol: dateList.length === 1 ? 'circle' : 'none',
+        symbolSize: 8,
         itemStyle: { color: '#d68a32' },
         lineStyle: { width: 2, color: '#d68a32' },
         data: turnoverList,
@@ -560,7 +583,8 @@ function updateUserChart() {
         name: '用户总量（个）',
         type: 'line',
         smooth: false,
-        symbol: 'none',
+        symbol: dateList.length === 1 ? 'circle' : 'none',
+        symbolSize: 8,
         itemStyle: { color: '#d68a32' },
         lineStyle: { width: 2, color: '#d68a32' },
         data: totalUserList,
@@ -569,7 +593,8 @@ function updateUserChart() {
         name: '新增用户（个）',
         type: 'line',
         smooth: false,
-        symbol: 'none',
+        symbol: dateList.length === 1 ? 'circle' : 'none',
+        symbolSize: 8,
         itemStyle: { color: '#b85c4f' },
         lineStyle: { width: 2, color: '#b85c4f' },
         data: newUserList,
@@ -614,7 +639,8 @@ function updateOrderChart() {
         name: '订单总数（个）',
         type: 'line',
         smooth: false,
-        symbol: 'none',
+        symbol: dateList.length === 1 ? 'circle' : 'none',
+        symbolSize: 8,
         itemStyle: { color: '#d68a32' },
         lineStyle: { width: 2, color: '#d68a32' },
         data: orderCountList,
@@ -623,7 +649,8 @@ function updateOrderChart() {
         name: '有效订单（个）',
         type: 'line',
         smooth: false,
-        symbol: 'none',
+        symbol: dateList.length === 1 ? 'circle' : 'none',
+        symbolSize: 8,
         itemStyle: { color: '#b85c4f' },
         lineStyle: { width: 2, color: '#b85c4f' },
         data: validOrderCountList,
@@ -727,21 +754,10 @@ function openClusterDialog(clusterId: number) {
   clusterDialogVisible.value = true
 }
 
-watch(
-  () => clusterProfiles.value,
-  (profiles) => {
-    if (profiles.length > 0 && activeClusterId.value === null) {
-      activeClusterId.value = profiles[0].clusterId
-    }
-    window.setTimeout(() => updateClusterChart(), 30)
-  },
-  { deep: true },
-)
-
-watch(analysisTargetDate, () => {
+watch(analysisTargetDate, fetchAnalysis)
+watch(analysisQueryDate, () => {
   analysisRun.value = null
   trainingError.value = ''
-  fetchAllData()
 })
 
 watch(selectedRiskModelVersion, (value) => {
@@ -760,6 +776,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  statisticsRead++
+  analysisRead++
   window.removeEventListener('resize', handleResize)
   revenueChart?.dispose()
   userChart?.dispose()
@@ -770,7 +789,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="statistics-page" v-loading="loading">
+  <div class="statistics-page">
     <div class="statistics-header">
       <div class="time-filter">
         <div class="segmented-radio">
@@ -791,7 +810,11 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div class="statistics-grid">
+    <div class="statistics-grid" v-loading="loading" :aria-busy="loading">
+      <div v-if="statisticsError" class="statistics-error" role="alert">
+        <span>经营统计加载失败，{{ statisticsError }}</span>
+        <button type="button" class="export-btn" @click="fetchStatistics">重试</button>
+      </div>
       <div class="chart-card">
         <div class="card-title">营业额统计</div>
         <div ref="revenueChartRef" class="chart-container" />
@@ -820,6 +843,7 @@ onUnmounted(() => {
             <span class="metric-value">{{ ordersData.totalOrderCount }}</span>
           </div>
         </div>
+        <div v-else-if="!loading && !statisticsError" class="empty-block">暂无订单统计</div>
         <div ref="orderChartRef" class="chart-container order-chart" />
       </div>
 
@@ -829,7 +853,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div class="analysis-grid">
+    <div class="analysis-grid" v-loading="analysisLoading" :aria-busy="analysisLoading">
+      <div v-if="analysisError" class="analysis-error" role="alert">
+        <span>分析数据加载失败，{{ analysisError }}</span>
+        <button type="button" class="export-btn" @click="fetchAnalysis">重试</button>
+      </div>
       <div class="chart-card insight-card" :class="{ 'is-fallback': hasFallback }">
         <div class="card-head">
           <div>
@@ -858,7 +886,7 @@ onUnmounted(() => {
             </div>
           </button>
         </div>
-        <div v-else class="empty-block">暂无热度预测结果</div>
+        <div v-else-if="!analysisLoading && !analysisError" class="empty-block">暂无热度预测结果</div>
       </div>
 
       <div class="chart-card cluster-card">
@@ -867,7 +895,7 @@ onUnmounted(() => {
             <div class="card-title">用户分群概览</div>
             <div class="card-subtitle">点击分群图各块可查看分群画像与候选菜品</div>
           </div>
-          <div class="cluster-summary">{{ clusterSummaryText }}</div>
+          <div v-if="!analysisLoading && !analysisError" class="cluster-summary">{{ clusterSummaryText }}</div>
         </div>
         <div ref="clusterChartRef" class="chart-container cluster-chart" />
       </div>
@@ -1153,6 +1181,15 @@ onUnmounted(() => {
 
 .segmented-radio label:last-child span {
   border-radius: 0 12px 12px 0;
+}
+
+.statistics-error,
+.analysis-error {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #8a281c;
 }
 
 .statistics-grid,
