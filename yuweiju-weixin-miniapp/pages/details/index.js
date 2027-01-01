@@ -98,6 +98,27 @@ function failure(uni2, error) {
   uni2.showToast({ title: error && (error.msg || error.message || error.data && error.data.msg) || "\u52A0\u8F7D\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5", icon: "none" });
 }
 
+// src/payment-time.js
+function remainingMs(orderTime, now = Date.now()) {
+  if (typeof orderTime !== "string") return 0;
+  const placed = Date.parse(orderTime.replace(" ", "T") + "+08:00");
+  return Number.isFinite(placed) ? placed + 15 * 60 * 1e3 - now : 0;
+}
+function countdown(ms) {
+  const seconds = Math.max(0, Math.ceil(ms / 1e3));
+  return String(Math.floor(seconds / 60)).padStart(2, "0") + ":" + String(seconds % 60).padStart(2, "0");
+}
+function statusText(status) {
+  return {
+    1: "\u7B49\u5F85\u652F\u4ED8",
+    2: "\u7B49\u5F85\u5546\u6237\u63A5\u5355",
+    3: "\u5546\u5BB6\u5DF2\u63A5\u5355",
+    4: "\u8BA2\u5355\u6D3E\u9001\u4E2D",
+    5: "\u8BA2\u5355\u5DF2\u5B8C\u6210",
+    6: "\u8BA2\u5355\u5DF2\u53D6\u6D88"
+  }[status] || "";
+}
+
 // src/historical-image.js
 var fallback = "/static/history-dish-placeholder.png";
 var historical_image_default = {
@@ -146,11 +167,7 @@ var details_default = {
       showConfirm: false,
       orderDetailsData: emptyOrder(),
       timeout: false,
-      isOvertime: false,
       orderId: null,
-      activeRadio: 0,
-      time: null,
-      isPayment: false,
       times: null,
       requestVersion: 0,
       disposed: false,
@@ -229,6 +246,7 @@ var details_default = {
         }
         this.loading = true;
         uni.showLoading({ title: "\u52A0\u8F7D\u4E2D", mask: true });
+        const requestedAt = Date.now();
         try {
           const data = accepted(yield api.getOrderDetail(id));
           if (this.disposed || version !== this.requestVersion) return;
@@ -236,7 +254,10 @@ var details_default = {
           this.orderDetailsData = data;
           this.loaded = true;
           store.commit("initdishListMut", data.orderDetailList);
-          if (data.status === 1) this.runTimeBack(data.orderTime);
+          if (data.status === 1) {
+            this.timeout = remainingMs(data.orderTime, requestedAt) <= 0;
+            if (!this.timeout) this.runTimeBack(data.orderTime);
+          }
         } catch (error) {
           if (!this.disposed && version === this.requestVersion) {
             this.clearDetails();
@@ -270,7 +291,6 @@ var details_default = {
           accepted(yield api.cancelOrder(obj.id));
           if (this.disposed) return;
           this.clearTimer();
-          this.isPayment = true;
           this.showConfirm = true;
           this.textTip = "\u60A8\u7684\u8BA2\u5355\u5DF2\u53D6\u6D88\uFF01";
           this.$refs.commonPopup.open(type);
@@ -298,22 +318,15 @@ var details_default = {
       });
     },
     statusWord(status) {
-      if (this.timeout && status === 1 || status === 6) return "\u8BA2\u5355\u5DF2\u53D6\u6D88";
-      return { 2: "\u7B49\u5F85\u5546\u6237\u63A5\u5355", 3: "\u5546\u5BB6\u5DF2\u63A5\u5355", 4: "\u8BA2\u5355\u6D3E\u9001\u4E2D", 5: "\u8BA2\u5355\u5DF2\u5B8C\u6210" }[status];
+      return status === 1 && this.timeout ? "\u652F\u4ED8\u65F6\u95F4\u5DF2\u5230" : statusText(status);
     },
     runTimeBack(time) {
       this.clearTimer();
-      if (this.disposed || this.hidden || this.orderDetailsData.status !== 1 || typeof time !== "string") return;
-      const remaining = 15 * 60 * 1e3 - (Date.now() - Date.parse(time.replace(/-/g, "/")));
-      if (!Number.isFinite(remaining)) return;
-      if (remaining <= 0) {
-        this.timeout = true;
-        this.cancel("center", this.orderDetailsData);
-        return;
-      }
-      this.timeout = false;
-      this.rocallTime = String(Math.floor(remaining / 6e4)).padStart(2, "0") + ":" + String(Math.floor(remaining / 1e3) % 60).padStart(2, "0");
-      this.times = setTimeout(() => this.runTimeBack(time), 1e3);
+      if (this.disposed || this.hidden || this.orderDetailsData.status !== 1 || this.timeout) return;
+      const remaining = remainingMs(time);
+      if (remaining <= 0) return this.getBaseData(this.orderDetailsData.id);
+      this.rocallTime = countdown(remaining);
+      this.times = setTimeout(() => this.runTimeBack(time), Math.min(remaining, 1e3));
     },
     goBack() {
       uni.redirectTo({ url: "/pages/historyOrder/historyOrder" });
@@ -337,7 +350,10 @@ var details_default = {
       return this.getBaseData(this.orderId);
     },
     handlePay(id) {
-      store.commit("setOrderData", { orderNumber: this.orderDetailsData.number, orderAmount: this.orderDetailsData.amount, orderTime: this.orderDetailsData.orderTime });
+      const order = this.orderDetailsData;
+      if (!this.loaded || order.id !== id || order.status !== 1 || this.timeout) return;
+      if (remainingMs(order.orderTime) <= 0) return this.getBaseData(id);
+      store.commit("setOrderData", { id, orderNumber: order.number, orderAmount: order.amount, orderTime: order.orderTime });
       uni.redirectTo({ url: "/pages/pay/index?orderId=" + id });
     },
     change() {

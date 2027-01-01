@@ -85,8 +85,9 @@ test('tableware confirmation/cancel keeps existing behavior', async () => {
   page.openPopuos('bottom'); page.changeCont('5'); page.closePopup(); assert.equal(page.num, 7);
   page.$destroy();
 });
-test('submit sends public fields and current authentication, hands order to unchanged simulated payment', async () => {
-  const order = { id: 501, orderNumber: 'SYNTHETIC-501', orderAmount: 72, estimatedDeliveryTime: '2026-10-10 12:35:00' };
+test('submit sends public fields and current authentication, hands order to generated simulated payment', async () => {
+  const orderTime = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ');
+  const order = { id: 501, orderNumber: 'SYNTHETIC-501', orderAmount: 72, orderTime, estimatedDeliveryTime: '2026-10-10 12:35:00' };
   const env = harness({ respond: options => {
     if (options.url.endsWith('/submit')) return { code: 1, data: order };
     if (options.url.endsWith('/payment')) return { code: 1, data: null };
@@ -104,9 +105,13 @@ test('submit sends public fields and current authentication, hands order to unch
     deliveryStatus: 1, tablewareStatus: 1, tablewareNumber: 7, packAmount: 7, amount: 72 });
   assert.deepEqual(plain(env.store.state.orderData), order); assert.equal(env.store.state.remarkData, '');
   assert.equal(env.store.state.arrivals, '12:35'); assert.equal(env.redirects.at(-1), '/pages/pay/index?orderId=501');
-  env.capture('pages/pay/index.js'); const payScript = env.load(61).default;
-  const payment = { timeout: false, times: null, orderId: 501, orderDataInfo: env.store.state.orderData, activeRadio: 0 };
-  payScript.methods.handleSave.call(payment); await Promise.resolve(); await Promise.resolve();
+  env.context.module = { exports: {} };
+  env.capture('pages/pay/index.js');
+  const payment = env.instance(env.context.module.exports.default);
+  await payment.$options.onLoad[0].call(payment, { orderId: '501' });
+  assert.equal(payment.orderDataInfo.orderAmount, 72);
+  await payment.handleSave();
+  payment.$destroy();
   const payRequest = env.requests.find(request => request.url.endsWith('/payment'));
   assert.deepEqual(payRequest.data, { orderNumber: 'SYNTHETIC-501', payMethod: 1 });
   assert.equal(payRequest.header.authentication, 'synthetic-new-token');

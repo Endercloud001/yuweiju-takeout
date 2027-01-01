@@ -23,6 +23,7 @@
 <button v-if="item.status===2" class="new_btn btn" type="default" @tap="handleReminder('center',item.id)">催单</button></view>
 </view>
 </view>
+<button v-if="loadFailed" class="new_btn" @tap="reload()">重新查询</button>
 <Empty v-if="isEmpty&&recentOrdersList.length===0" />
 </scroll-view>
 </swiper-item>

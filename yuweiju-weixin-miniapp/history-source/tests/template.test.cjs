@@ -34,9 +34,8 @@ function tap(node) {
   return node.data.on.tap({ type: 'tap' });
 }
 function timeAgo(minutes) {
-  const d = new Date(Date.now() - minutes * 60000);
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  // The server returns a wall clock in UTC+8, including on test hosts running in UTC.
+  return new Date(Date.now() + 8 * 3600000 - minutes * 60000).toISOString().slice(0, 19).replace('T', ' ');
 }
 
 // Exercise both the saved SFC's rendered button and the generated WeChat
@@ -123,7 +122,7 @@ for (const name of ['HistoryOrder', 'Details']) for (const entry of ['rendered',
   }
 }
 
-for (const [age, label, canPay] of [[1, '待付款', true], [20, '已取消', false]]) {
+for (const [age, label, canPay] of [[1, '待付款', true], [20, '支付时间已到', false]]) {
   test(`actual history SFC pending row ${label}: scoped label, bindings and detail route`, async () => {
     const data = { ...order(974, 1), orderTime: timeAgo(age) };
     const env = harness('HistoryOrder', { respond: () => ({ code: 1, data: { records: [data], total: 1 } }) });
@@ -159,6 +158,58 @@ for (const [age, label, canPay] of [[1, '待付款', true], [20, '已取消', fa
   });
 }
 
+for (const name of ['HistoryOrder', 'Details']) {
+  const detail = name === 'Details';
+  const pay = detail ? '立即支付' : '去支付';
+  const path = detail ? '/user/order/orderDetail/974' : '/user/order/historyOrders';
+  const labels = { 1: '支付时间已到', 2: detail ? '等待商户接单' : '待接单', 6: detail ? '订单已取消' : '已取消' };
+
+  for (const result of [1, 2, 6, new Error('断网'), { code: 0, msg: '查询被拒' }]) {
+    test(`#82 ${name} 14:59 跨到期只读一次，${labels[result] || result.message || result.msg}`, async t => {
+      let now = Date.parse('2026-12-31T12:14:59+08:00');
+      let status = 1;
+      const env = harness(name, { respond() {
+        if (typeof status !== 'number') return status;
+        const row = { ...order(974, status), orderTime: '2026-12-31 12:00:00' };
+        return { code: 1, data: detail ? row : { records: [row], total: 1 } };
+      } });
+      env.context.Date = class extends Date { static now() { return now; } };
+      const page = env.instance();
+      t.after(() => page.$destroy());
+      const render = template(name);
+      const title = () => text(byClass(render(page), detail ? 'tit' : 'type')[0]);
+      await page.$options.onLoad[0].call(page, { orderId: '974' });
+      await page.$options.onShow[0].call(page);
+      assert.ok(button(render(page), pay));
+      assert.equal(env.timers.size, 1);
+      const [[id, timer]] = env.timers;
+      assert.equal(timer.ms, 1000);
+      env.timers.delete(id);
+      status = result; // 另一页在最后一秒支付，或查询时仍待付款、已取消、失败。
+      now += 1000;
+      timer.fn();
+      await flush();
+      assert.equal(env.requests.length, 2);
+      assert.equal(env.timers.size, 0);
+      assert.equal(button(render(page), pay), undefined);
+      if (typeof result !== 'number') {
+        assert.doesNotMatch(title(), /已取消/);
+        status = 2;
+        await tap(button(render(page), '重新查询'));
+        await flush();
+        assert.equal(env.requests.length, 3);
+      }
+      assert.equal(title(), labels[status]);
+      assert.equal(env.timers.size, 0);
+      for (const request of env.requests) {
+        assert.equal(request.method, 'GET');
+        assert.equal(new URL(request.url).pathname, path);
+        assert.equal(request.header.authentication, 'synthetic-test-token');
+      }
+    });
+  }
+}
+
 test('actual SFC onShow refresh renders fulfilment status and clears the pending payment action', async () => {
   let data = { ...order(974, 1), orderTime: timeAgo(1) };
   const env = harness('HistoryOrder', { respond: () => ({ code: 1, data: { records: [data], total: 1 } }) });
@@ -188,17 +239,22 @@ for (const age of [1, 20]) {
       await flush();
       const tree = template('Details')(page);
       assert.equal(Boolean(button(tree, '立即支付')), age < 15);
-      assert.equal(Boolean(button(tree, '取消订单')), age < 15);
+      assert.ok(button(tree, '取消订单'));
       if (age < 15) {
         assert.match(text(byClass(tree, 'time')[0]), /等待支付：\s*\d{2}:\d{2}/);
         assert.equal(env.timers.size, 1);
         tap(button(tree, '立即支付'));
         assert.equal(env.redirects.at(-1), '/pages/pay/index?orderId=974');
-        assert.deepEqual(plain(env.store.state.orderData), { orderNumber: data.number, orderAmount: 19, orderTime: data.orderTime });
+        assert.deepEqual(plain(env.store.state.orderData), { id: 974, orderNumber: data.number, orderAmount: 19, orderTime: data.orderTime });
       } else {
-        assert.equal(text(byClass(tree, 'tit')[0]), '订单已取消');
+        assert.equal(text(byClass(tree, 'tit')[0]), '支付时间已到');
         assert.equal(env.timers.size, 0);
-        assert.ok(env.requests.some(request => request.method === 'PUT' && /\/cancel\/974$/.test(request.url)));
+        assert.deepEqual(env.requests.map(request => request.method), ['GET']);
+        page.handlePay(974);
+        assert.deepEqual(env.redirects, []);
+        await tap(button(tree, '取消订单'));
+        assert.deepEqual(env.requests.map(request => request.method), ['GET', 'PUT']);
+        assert.match(env.requests[1].url, /\/cancel\/974$/);
       }
     } finally { page.$destroy(); }
   });
@@ -211,7 +267,7 @@ test('actual detail SFC retains cancellation precedence, status buttons and even
     page.loaded = true;
     for (const [status, timeout, labels, title] of [
       [1, false, ['取消订单', '立即支付', '再来一单'], '等待支付'],
-      [1, true, ['再来一单'], '订单已取消'],
+      [1, true, ['取消订单', '再来一单'], '支付时间已到'],
       [2, true, ['取消订单', '催单', '再来一单'], '等待商户接单'],
       [3, true, ['取消订单', '再来一单'], '商家已接单'],
       [4, true, ['取消订单', '再来一单'], '订单派送中'],
