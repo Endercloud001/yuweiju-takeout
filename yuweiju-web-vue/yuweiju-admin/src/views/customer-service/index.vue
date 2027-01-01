@@ -1,5 +1,5 @@
 ﻿<script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import Cookies from 'js-cookie'
 import { ElMessage } from 'element-plus'
 import { useUserStore } from '../../stores/user'
@@ -14,16 +14,8 @@ import {
   getAiAssistantMessages,
   getAiAssistantOpenSessions,
 } from '../../api/modules/ai-assistant'
-import type {
-  CustomerServiceMessage,
-  CustomerServiceSessionSummary,
-  CustomerServiceMessageListQuery,
-} from '../../types/customer-service'
-import type {
-  AiAssistantMessage,
-  AiAssistantMessageListQuery,
-  AiAssistantSessionSummary,
-} from '../../types/ai-assistant'
+import type { CustomerServiceMessage, CustomerServiceSessionSummary } from '../../types/customer-service'
+import type { AiAssistantMessage, AiAssistantSessionSummary } from '../../types/ai-assistant'
 
 type ServiceMode = 'manual' | 'ai'
 type SessionSummary = CustomerServiceSessionSummary | AiAssistantSessionSummary
@@ -55,7 +47,7 @@ const hasMore = ref(false)
 const draft = ref('')
 const wsStatus = ref<WsStatus>('closed')
 const wsError = ref('')
-const lockMap = reactive<Record<number, ReplyLock>>({})
+const lockMap = ref<Record<number, ReplyLock>>({})
 const lockHeartbeatAt = ref(0)
 const refreshTimer = ref<number | null>(null)
 const reconnectTimer = ref<number | null>(null)
@@ -64,12 +56,15 @@ const maxReconnectAttempts = 6
 const messageListRef = ref<HTMLDivElement | null>(null)
 
 let ws: WebSocket | null = null
+let sessionRequest = 0
+let selectionVersion = 0
+const closingSession = shallowRef<SessionSummary | null>(null)
 
 const activeSession = computed(() =>
   sessionList.value.find((item) => item.id === activeSessionId.value) || null,
 )
 const activeLock = computed(() =>
-  activeSessionId.value ? lockMap[activeSessionId.value] : undefined,
+  activeSessionId.value ? lockMap.value[activeSessionId.value] : undefined,
 )
 const currentAdminId = computed(() => userStore.userInfo?.id ?? 0)
 const isActiveLockOwner = computed(() => {
@@ -78,7 +73,7 @@ const isActiveLockOwner = computed(() => {
 })
 const canReply = computed(() => {
   if (currentMode.value !== 'manual') return false
-  if (!activeSession.value) return false
+  if (!activeSession.value || closingSession.value?.id === activeSessionId.value) return false
   if (wsStatus.value !== 'open') return false
   if (!activeLock.value) return true
   return activeLock.value.adminId === currentAdminId.value
@@ -86,6 +81,7 @@ const canReply = computed(() => {
 const lockHint = computed(() => {
   if (currentMode.value !== 'manual') return 'AI 会话仅支持只读查看'
   if (!activeSession.value) return '请选择会话后开始回复'
+  if (closingSession.value?.id === activeSessionId.value) return '正在关闭会话'
   if (wsStatus.value !== 'open') return '连接中，稍后可回复'
   if (!activeLock.value) return '点击输入框开始回复'
   if (activeLock.value.adminId === currentAdminId.value) return '你正在回复'
@@ -144,24 +140,34 @@ function buildWsUrl() {
   return `${base}/ws/customer-service/admin?${query.toString()}`
 }
 
+function clearExpiredLocks() {
+  for (const lock of Object.values(lockMap.value)) {
+    if (lock.expiresAt <= Date.now()) delete lockMap.value[lock.sessionId]
+  }
+}
+
 function connectWs() {
   if (currentMode.value !== 'manual') return
   if (wsStatus.value === 'connecting' || wsStatus.value === 'open') return
   wsStatus.value = 'connecting'
   wsError.value = ''
-  const url = buildWsUrl()
-  ws = new WebSocket(url)
-  ws.onopen = () => {
+  const socket = new WebSocket(buildWsUrl())
+  ws = socket
+  socket.onopen = () => {
+    if (ws !== socket) return
+    clearExpiredLocks()
     wsStatus.value = 'open'
     reconnectAttempts.value = 0
   }
-  ws.onmessage = (event) => {
-    handleWsMessage(event.data)
+  socket.onmessage = (event) => {
+    if (ws === socket) handleWsMessage(event.data)
   }
-  ws.onerror = () => {
-    wsError.value = '连接异常'
+  socket.onerror = () => {
+    if (ws === socket) wsError.value = '连接异常'
   }
-  ws.onclose = () => {
+  socket.onclose = () => {
+    if (ws !== socket) return
+    ws = null
     wsStatus.value = 'closed'
     scheduleReconnect()
   }
@@ -191,7 +197,6 @@ function handleWsMessage(raw: string) {
   if (!payload?.type) return
 
   if (payload.type === 'CHAT_MESSAGE' && payload.data) {
-    if (wsStatus.value !== 'open') wsStatus.value = 'open'
     const message = payload.data as CustomerServiceMessage
     handleIncomingMessage(message)
     return
@@ -199,14 +204,14 @@ function handleWsMessage(raw: string) {
   if (payload.type === 'TYPING_LOCKED' && payload.data) {
     const data = payload.data as ReplyLock
     if (data.sessionId) {
-      lockMap[data.sessionId] = data
+      lockMap.value[data.sessionId] = data
     }
     return
   }
   if (payload.type === 'TYPING_UNLOCKED' && payload.data) {
     const data = payload.data as { sessionId: number }
     if (data.sessionId) {
-      delete lockMap[data.sessionId]
+      delete lockMap.value[data.sessionId]
     }
     return
   }
@@ -223,6 +228,7 @@ function handleIncomingMessage(message: ChatMessage) {
     sessionList.value = [session, ...sessionList.value.filter((item) => item.id !== session.id)]
   }
   if (activeSessionId.value === message.sessionId) {
+    if (messages.value.some((item) => item.id === message.id)) return
     messages.value.push(message)
     scrollToBottom()
   }
@@ -237,61 +243,59 @@ function sendWs(type: string, payload: Record<string, unknown>) {
 }
 
 async function refreshSessions() {
+  clearExpiredLocks()
+  const request = ++sessionRequest
   loadingSessions.value = true
   try {
-    const res =
-      currentMode.value === 'manual'
-        ? await getCustomerServiceOpenSessions()
-        : await getAiAssistantOpenSessions()
+    const res = currentMode.value === 'manual'
+      ? await getCustomerServiceOpenSessions()
+      : await getAiAssistantOpenSessions()
+    if (request !== sessionRequest) return
     sessionList.value = res.data || []
-    if (!activeSessionId.value && sessionList.value.length) {
-      selectSession(sessionList.value[0])
-    }
+    if (!activeSession.value) selectSession(sessionList.value[0])
   } catch (e) {
-    const message = e instanceof Error ? e.message : '获取会话列表失败'
-    ElMessage.error(message)
+    if (request === sessionRequest) ElMessage.error(e instanceof Error ? e.message : '获取会话列表失败')
   } finally {
-    loadingSessions.value = false
+    if (request === sessionRequest) loadingSessions.value = false
   }
 }
 
-async function selectSession(session: SessionSummary) {
-  if (activeSessionId.value === session.id) return
-  if (currentMode.value === 'manual') {
-    releaseLock()
-  }
-  activeSessionId.value = session.id
+function selectSession(session?: SessionSummary) {
+  const id = session?.id ?? null
+  if (activeSessionId.value === id) return
+  releaseLock()
+  clearExpiredLocks()
+  activeSessionId.value = id
+  draft.value = ''
   messages.value = []
   hasMore.value = false
-  await fetchMessages()
-  scrollToBottom()
+  loadingMessages.value = false
+  selectionVersion++
+  if (id !== null) fetchMessages()
 }
 
 async function fetchMessages(beforeId?: number) {
-  if (!activeSessionId.value) return
+  const sessionId = activeSessionId.value
+  if (sessionId === null) return
+  const selection = selectionVersion
+  const params = { sessionId, beforeId, limit: 50 }
   loadingMessages.value = true
   try {
-    const params = {
-      sessionId: activeSessionId.value,
-      beforeId,
-      limit: 50,
-    } as CustomerServiceMessageListQuery | AiAssistantMessageListQuery
-    const res =
-      currentMode.value === 'manual'
-        ? await getCustomerServiceMessages(params as CustomerServiceMessageListQuery)
-        : await getAiAssistantMessages(params as AiAssistantMessageListQuery)
-    const list = res.data || []
-    if (beforeId) {
-      messages.value = [...list, ...messages.value]
-    } else {
-      messages.value = list
-    }
-    hasMore.value = list.length >= 50
+    const res = currentMode.value === 'manual'
+      ? await getCustomerServiceMessages(params)
+      : await getAiAssistantMessages(params)
+    if (selection !== selectionVersion) return
+
+    // 历史请求发出后，长连接可能已经送来了同一条或更新的消息。
+    const list = (res.data || []).filter((message) => message.sessionId === sessionId)
+    const byId = new Map([...list, ...messages.value].map((message) => [message.id, message]))
+    messages.value = [...byId.values()].sort((a, b) => a.id - b.id)
+    hasMore.value = list.length >= params.limit
+    if (!beforeId) scrollToBottom()
   } catch (e) {
-    const message = e instanceof Error ? e.message : '获取消息失败'
-    ElMessage.error(message)
+    if (selection === selectionVersion) ElMessage.error(e instanceof Error ? e.message : '获取消息失败')
   } finally {
-    loadingMessages.value = false
+    if (selection === selectionVersion) loadingMessages.value = false
   }
 }
 
@@ -322,9 +326,10 @@ function sendLock() {
 }
 
 function releaseLock() {
-  if (currentMode.value !== 'manual') return
-  if (!activeSessionId.value || wsStatus.value !== 'open') return
-  if (!activeLock.value || activeLock.value.adminId !== currentAdminId.value) return
+  const requested = lockHeartbeatAt.value > 0
+  lockHeartbeatAt.value = 0
+  if (currentMode.value !== 'manual' || !activeSessionId.value || wsStatus.value !== 'open') return
+  if (!requested || !isActiveLockOwner.value) return
   sendWs('TYPING_UNLOCK', { sessionId: activeSessionId.value })
 }
 
@@ -353,20 +358,22 @@ function sendMessage() {
 }
 
 async function closeActiveSession() {
-  if (currentMode.value !== 'manual') return
-  if (!activeSession.value) return
+  const session = activeSession.value
+  if (currentMode.value !== 'manual' || !session || closingSession.value) return
+  closingSession.value = session
   try {
-    await closeCustomerServiceSession({ sessionId: activeSession.value.id })
-    sessionList.value = sessionList.value.filter((item) => item.id !== activeSession.value?.id)
-    messages.value = []
-    activeSessionId.value = sessionList.value[0]?.id ?? null
-    if (activeSessionId.value) {
-      await fetchMessages()
-    }
+    await closeCustomerServiceSession({ sessionId: session.id })
+    if (closingSession.value !== session) return
+    // 丢弃关闭前已发出的列表查询，避免把刚关闭的会话加回来。
+    sessionRequest++
+    loadingSessions.value = false
+    sessionList.value = sessionList.value.filter((item) => item.id !== session.id)
+    if (activeSessionId.value === session.id) selectSession(sessionList.value[0])
     ElMessage.success('会话已关闭')
   } catch (e) {
-    const message = e instanceof Error ? e.message : '关闭会话失败'
-    ElMessage.error(message)
+    if (closingSession.value === session) ElMessage.error(e instanceof Error ? e.message : '关闭会话失败')
+  } finally {
+    if (closingSession.value === session) closingSession.value = null
   }
 }
 
@@ -381,53 +388,42 @@ function scrollToBottom() {
   })
 }
 
-function switchMode(mode: ServiceMode) {
-  if (mode === currentMode.value) return
-  currentMode.value = mode
+function leaveMode() {
+  selectSession()
+  sessionRequest++
+  closingSession.value = null
+  sessionList.value = []
+  if (reconnectTimer.value) window.clearTimeout(reconnectTimer.value)
+  const socket = ws
+  ws = null
+  socket?.close()
+  wsStatus.value = 'closed'
+  wsError.value = ''
+  reconnectAttempts.value = 0
+  lockMap.value = {}
 }
 
-watch(
-  () => draft.value,
-  () => {
-    if (currentMode.value === 'manual' && draft.value.trim().length > 0) sendLock()
-  },
-)
+function switchMode(mode: ServiceMode) {
+  if (mode === currentMode.value) return
+  leaveMode()
+  currentMode.value = mode
+  if (mode === 'manual') connectWs()
+  refreshSessions()
+}
 
-watch(
-  () => currentMode.value,
-  async (mode) => {
-    sessionList.value = []
-    messages.value = []
-    activeSessionId.value = null
-    draft.value = ''
-    hasMore.value = false
-    if (mode === 'manual') {
-      connectWs()
-    } else if (ws) {
-      ws.close()
-      ws = null
-      wsStatus.value = 'closed'
-    }
-    await refreshSessions()
-  },
-)
+watch(draft, (value) => {
+  if (value.trim()) sendLock()
+})
 
 onMounted(() => {
   refreshSessions()
-  if (currentMode.value === 'manual') {
-    connectWs()
-  }
+  connectWs()
   refreshTimer.value = window.setInterval(refreshSessions, 15000)
 })
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   if (refreshTimer.value) window.clearInterval(refreshTimer.value)
-  if (reconnectTimer.value) window.clearTimeout(reconnectTimer.value)
-  releaseLock()
-  if (ws) {
-    ws.close()
-    ws = null
-  }
+  leaveMode()
 })
 </script>
 
@@ -515,7 +511,7 @@ onUnmounted(() => {
               <button
                 class="cs-action-btn cs-action-btn-close"
                 type="button"
-                :disabled="!activeSession || currentMode !== 'manual'"
+                :disabled="!activeSession || !!closingSession"
                 @click="closeActiveSession"
               >
                 <span class="transition"></span>
@@ -530,7 +526,7 @@ onUnmounted(() => {
         <el-scrollbar class="cs-chat-list">
           <div class="cs-chat-list-inner" ref="messageListRef">
             <button v-if="hasMore && currentMode === 'manual'" class="cs-load-more" @click="loadMore" :disabled="loadingMessages">
-              {{ loadingMessages ? '鍔犺浇涓?..' : '鍔犺浇鏇村' }}
+              {{ loadingMessages ? '加载中…' : '加载更多' }}
             </button>
             <div
               v-for="message in messages"
