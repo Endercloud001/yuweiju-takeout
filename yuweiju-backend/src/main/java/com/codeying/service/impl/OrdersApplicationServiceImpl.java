@@ -406,11 +406,13 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
     private Date calculateEstimatedDeliveryTime(AddressBook address, Date now) {
         if (address == null || now == null) throw new OrderBusinessException("参数错误");
         String userFullAddress = buildAddress(address);
-        int drivingMinutes = baiduMapUtil.checkAndGetDrivingMinutes(
-                shopProperties.getAddress(),
-                userFullAddress,
-                baiduMapProperties.getAk()
-        );
+        int drivingMinutes;
+        try {
+            drivingMinutes = baiduMapUtil.checkAndGetDrivingMinutes(
+                    shopProperties.getAddress(), userFullAddress, baiduMapProperties.getAk());
+        } catch (IllegalStateException e) {
+            throw new OrderBusinessException(e.getMessage(), e);
+        }
         int preparationMinutes = 10;
         long totalMinutes = (long) preparationMinutes + (long) drivingMinutes;
         return new Date(now.getTime() + totalMinutes * 60_000L);
