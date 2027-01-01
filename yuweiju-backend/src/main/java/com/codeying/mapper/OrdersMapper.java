@@ -14,6 +14,20 @@ import java.util.Date;
  * @author Endercloud
  */
 public interface OrdersMapper extends BaseMapper<Orders> {
+    /** 在事务内锁定指定订单，顾客支付同时核对归属，查不到返回 null。 */
+    default Orders lockForPayment(Long orderId, Long userId) {
+        return selectOne(new com.baomidou.mybatisplus.core.conditions.query.QueryWrapper<Orders>()
+                .eq("id", orderId).eq(userId != null, "user_id", userId).last("FOR UPDATE"));
+    }
+
+    /** 分界 ID 不包含在本次扫描内。由数据库核对旧状态，返回实际取消数。 */
+    default int expireUnpaid(long afterId, Date cutoff, Date now) {
+        return update(null, new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<Orders>()
+                .gt("id", afterId).le("order_time", cutoff)
+                .eq("status", Orders.PENDING_PAYMENT).eq("pay_status", Orders.UN_PAID)
+                .set("status", Orders.CANCELLED).set("cancel_time", now).set("cancel_reason", "超时未支付"));
+    }
+
     /**
      * Pays a pending order exactly once; optional owner binds a user payment.
      * @param orderId stored order ID

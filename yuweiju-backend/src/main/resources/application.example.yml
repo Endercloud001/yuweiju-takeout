@@ -154,6 +154,11 @@ analysis:
         end: 2026-04-03
         name: 建店周年庆
 
+# 启用前记录旧订单的最大 ID。仅对更大的 ID 启用 15 分钟支付时限，未配置时关闭。
+# order:
+#   payment-expiry:
+#     after-id: <旧订单最大ID>
+
 order-risk:
   feature-version: v1
   model-dir: ./runtime/order-risk-models

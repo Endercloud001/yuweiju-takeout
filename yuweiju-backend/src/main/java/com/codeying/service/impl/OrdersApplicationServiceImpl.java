@@ -38,12 +38,17 @@ import com.codeying.vo.user.order.OrderPaymentVO;
 import com.codeying.vo.user.order.OrderSubmitVO;
 import com.codeying.vo.admin.order.OrderStatisticsVO;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.text.SimpleDateFormat;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -73,6 +78,9 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
     private final AnalysisObservationService analysisObservationService;
     private final OrderRiskService orderRiskService;
     private final ShopStatusService shopStatusService;
+    private static final Duration PAYMENT_WINDOW = Duration.ofMinutes(15);
+    private final Clock clock;
+    private final long expiryAfterId;
 
     public OrdersApplicationServiceImpl(
             OrdersService ordersService,
@@ -89,7 +97,9 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
             AnalysisObservationService analysisObservationService,
             OrderRiskService orderRiskService,
             OrdersMapper ordersMapper,
-            ShopStatusService shopStatusService
+            ShopStatusService shopStatusService,
+            Clock clock,
+            @Value("${order.payment-expiry.after-id:-1}") long expiryAfterId
     ) {
         this.charging = new OrderChargingPolicy(dishService, setmealService);
         this.ordersMapper = ordersMapper;
@@ -105,6 +115,8 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
         this.analysisObservationService = analysisObservationService;
         this.orderRiskService = orderRiskService;
         this.shopStatusService = shopStatusService;
+        this.clock = clock;
+        this.expiryAfterId = expiryAfterId;
     }
 
     @Override
@@ -153,7 +165,7 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
         int packAmount = charge.quantity();
         BigDecimal total = charge.total();
 
-        Date now = new Date();
+        Date now = Date.from(orderNow());
         Date estimatedDeliveryTime = calculateEstimatedDeliveryTime(address, now);
 
         Orders order = new Orders();
@@ -225,12 +237,10 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
         String openid = user == null ? null : user.getOpenid();
         if (!StringUtils.hasText(openid)) throw new OrderBusinessException("用户信息异常");
 
-        String timeStamp = String.valueOf(System.currentTimeMillis() / 1000);
-
         payStoredOrder(order, userId);
 
         OrderPaymentVO vo = new OrderPaymentVO();
-        vo.setTimeStamp(timeStamp);
+        vo.setTimeStamp(String.valueOf(clock.instant().getEpochSecond()));
         vo.setNonceStr("mock");
         vo.setPackageStr("prepay_id=mock");
         vo.setSignType("RSA");
@@ -265,6 +275,7 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
         if (order == null || !userId.equals(order.getUserId())) throw new OrderBusinessException("订单不存在");
 
         List<OrderDetail> details = listDetails(orderId);
+        if (details.isEmpty()) throw new OrderBusinessException("原订单没有商品，无法再来一单");
 
         shoppingCartService.clearForUser(userId);
 
@@ -283,7 +294,7 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
             c.setCreateTime(now);
             carts.add(c);
         }
-        if (!carts.isEmpty() && !shoppingCartService.saveBatch(carts)) {
+        if (!shoppingCartService.saveBatch(carts)) {
             throw new OrderBusinessException("购物车写入失败");
         }
     }
@@ -395,11 +406,13 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
     private Date calculateEstimatedDeliveryTime(AddressBook address, Date now) {
         if (address == null || now == null) throw new OrderBusinessException("参数错误");
         String userFullAddress = buildAddress(address);
-        int drivingMinutes = baiduMapUtil.checkAndGetDrivingMinutes(
-                shopProperties.getAddress(),
-                userFullAddress,
-                baiduMapProperties.getAk()
-        );
+        int drivingMinutes;
+        try {
+            drivingMinutes = baiduMapUtil.checkAndGetDrivingMinutes(
+                    shopProperties.getAddress(), userFullAddress, baiduMapProperties.getAk());
+        } catch (IllegalStateException e) {
+            throw new OrderBusinessException(e.getMessage(), e);
+        }
         int preparationMinutes = 10;
         long totalMinutes = (long) preparationMinutes + (long) drivingMinutes;
         return new Date(now.getTime() + totalMinutes * 60_000L);
@@ -430,6 +443,12 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
     // Both public entry points provide the proxy transaction; this shared step never
     // relies on self-invocation of @Transactional markPaid.
     private void payStoredOrder(Orders order, Long userId) {
+        boolean limited = expiryAfterId >= 0 && order.getId() > expiryAfterId;
+        if (limited) {
+            // 排队等锁也可能跨过截止时间，拿到当前行后再读时钟。
+            order = ordersMapper.lockForPayment(order.getId(), userId);
+            if (order == null) throw new OrderBusinessException("订单不存在");
+        }
         if (Integer.valueOf(Orders.PAID).equals(order.getPayStatus())
                 && order.getStatus() != null && order.getStatus() >= Orders.TO_BE_CONFIRMED
                 && order.getStatus() <= Orders.COMPLETED) {
@@ -438,12 +457,30 @@ public class OrdersApplicationServiceImpl implements OrdersApplicationService {
         if (!Integer.valueOf(Orders.PENDING_PAYMENT).equals(order.getStatus())) {
             throw new OrderBusinessException("当前订单状态不可支付");
         }
-        requireTransition(ordersMapper.payPending(order.getId(), userId, new Date()), "当前订单状态不可支付");
+        Instant now = orderNow();
+        if (limited && (order.getOrderTime() == null || !Integer.valueOf(Orders.UN_PAID).equals(order.getPayStatus())
+                || !order.getOrderTime().toInstant().isAfter(now.minus(PAYMENT_WINDOW)))) {
+            throw new OrderBusinessException("支付时间已到，请查看订单状态");
+        }
+        requireTransition(ordersMapper.payPending(order.getId(), userId, Date.from(now)), "当前订单状态不可支付");
         try {
             orderRiskService.scoreOrder(order.getId(), "paid");
         } catch (RuntimeException failure) {
             log.warn("Optional paid order risk scoring unavailable for orderId={}", order.getId(), failure);
         }
+    }
+
+    private Instant orderNow() {
+        // orders.order_time 是秒级 DATETIME，提交、支付和到期使用同一精度。
+        return clock.instant().truncatedTo(ChronoUnit.SECONDS);
+    }
+
+    @Override
+    @Transactional
+    public int expireUnpaidOrders() {
+        if (expiryAfterId < 0) return 0;
+        Instant now = orderNow();
+        return ordersMapper.expireUnpaid(expiryAfterId, Date.from(now.minus(PAYMENT_WINDOW)), Date.from(now));
     }
 
     private void requireId(Long id) {
