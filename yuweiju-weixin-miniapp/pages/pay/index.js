@@ -127,20 +127,26 @@ var pay_default = {
       timeout: false,
       rocallTime: "",
       timer: null,
-      busy: false,
+      checking: false,
+      paying: false,
       hidden: false,
       requestVersion: 0
     };
   },
   computed: {
+    busy() {
+      return this.checking || this.paying;
+    },
     canPay() {
       return this.status === 1 && !this.timeout;
     },
     statusLabel() {
       if (!this.status) return this.busy ? "\u6B63\u5728\u67E5\u8BE2\u8BA2\u5355\u72B6\u6001" : "\u72B6\u6001\u672A\u786E\u8BA4";
+      if (this.status === 2) return "\u5DF2\u6A21\u62DF\u652F\u4ED8\uFF0C\u7B49\u5F85\u5546\u6237\u63A5\u5355";
       return this.timeout ? "\u652F\u4ED8\u65F6\u95F4\u5DF2\u5230" : statusText(this.status);
     },
     buttonLabel() {
+      if (this.paying) return "\u652F\u4ED8\u4E2D";
       if (!this.status) return "\u91CD\u65B0\u67E5\u8BE2";
       return this.canPay ? "\u786E\u8BA4\u652F\u4ED8" : "\u67E5\u770B\u8BE6\u60C5";
     }
@@ -163,7 +169,7 @@ var pay_default = {
     return this.refreshStatus();
   },
   onHide() {
-    this.stop();
+    this.stop(true);
   },
   onUnload() {
     this.stop();
@@ -176,10 +182,11 @@ var pay_default = {
       if (this.timer !== null) clearTimeout(this.timer);
       this.timer = null;
     },
-    stop() {
+    stop(keepPayment = false) {
       this.hidden = true;
       this.requestVersion++;
-      this.busy = false;
+      this.checking = false;
+      if (!keepPayment) this.paying = false;
       this.clearTimer();
     },
     tick() {
@@ -194,7 +201,7 @@ var pay_default = {
       return __async(this, null, function* () {
         if (!this.orderId || this.hidden || this.busy) return;
         this.clearTimer();
-        this.busy = true;
+        this.checking = true;
         this.status = null;
         const version = ++this.requestVersion;
         const requestedAt = Date.now();
@@ -208,10 +215,15 @@ var pay_default = {
         } catch (e) {
           if (version === this.requestVersion) this.status = null;
         } finally {
-          if (version === this.requestVersion) this.busy = false;
+          if (version === this.requestVersion) this.checking = false;
         }
         if (this.canPay) return this.tick();
       });
+    },
+    recheckPayment() {
+      if (!this.paying) return;
+      this.paying = false;
+      return this.refreshStatus();
     },
     handleSave() {
       return __async(this, null, function* () {
@@ -220,15 +232,21 @@ var pay_default = {
         if (!this.canPay) return uni.redirectTo({ url: "/pages/details/index?orderId=" + this.orderId });
         if (remainingMs(this.orderDataInfo.orderTime) <= 0) return this.refreshStatus();
         this.clearTimer();
-        this.busy = true;
+        this.paying = true;
         const version = ++this.requestVersion;
         try {
           accepted(yield api.paymentOrder({ orderNumber: this.orderDataInfo.orderNumber, payMethod: 1 }));
-          if (version === this.requestVersion) uni.redirectTo({ url: "/pages/success/index?orderId=" + this.orderId });
-        } catch (e) {
-          if (version !== this.requestVersion) return;
-          this.status = null;
-          this.busy = false;
+          if (version !== this.requestVersion) return this.recheckPayment();
+          uni.redirectTo({
+            url: "/pages/success/index?orderId=" + this.orderId,
+            fail: this.recheckPayment
+          });
+        } catch (error) {
+          if (!this.hidden) {
+            const title = error && error.code === 0 ? error.msg || error.message || "\u6A21\u62DF\u652F\u4ED8\u88AB\u62D2\u7EDD" : "\u6B63\u5728\u6838\u5BF9\u652F\u4ED8\u7ED3\u679C";
+            uni.showToast({ title, icon: "none" });
+          }
+          return this.recheckPayment();
         }
       });
     }

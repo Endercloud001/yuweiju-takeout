@@ -1,4 +1,4 @@
-import { dependencies, accepted, failure } from './legacy.js';
+import { dependencies, accepted, failure, reminderText } from './legacy.js';
 import { countdown, remainingMs, statusText } from './payment-time.js';
 import historicalImage from './historical-image.js';
 const { store, api, uni, tools, components } = dependencies();
@@ -13,7 +13,7 @@ export default {
   },
   computed: {
     orderListDataes() { return this.orderDetailsData.orderDetailList; },
-    phone() { return store.state.shopPhone; },
+    phone() { return String(store.state.shopPhone || '').trim(); },
     orderDataes() { return this.showDisplay ? this.orderListDataes : this.orderListDataes.slice(0, 2); }
   },
   onLoad(options) { this.disposed = false; return this.getBaseData(options && options.orderId); },
@@ -58,7 +58,7 @@ export default {
     async handleReminder(type, id) {
       try {
         accepted(await api.reminderOrder(id)); if (this.disposed) return;
-        this.showConfirm = true; this.textTip = '您的催单信息已发出！'; this.$refs.commonPopup.open(type); this.orderId = id;
+        this.showConfirm = true; this.textTip = reminderText; this.$refs.commonPopup.open(type); this.orderId = id;
       } catch (error) { if (!this.disposed) failure(uni, error); }
     },
     async cancel(type, obj) {
@@ -70,7 +70,9 @@ export default {
     },
     handleCancel(type, obj) {
       if (obj.status === 1 || obj.status === 2) return this.cancel(type, obj);
-      this.showConfirm = false; this.$refs.commonPopup.open(type); this.textTip = '请联系商家进行取消！';
+      this.showConfirm = false;
+      this.textTip = '商家已接单，如需取消，请联系商家。';
+      this.$refs.commonPopup.open(type);
     },
     async oneMoreOrder(id) {
       try {
@@ -90,9 +92,16 @@ export default {
       this.times = setTimeout(() => this.runTimeBack(time), Math.min(remaining, 1000));
     },
     goBack() { uni.redirectTo({ url: '/pages/historyOrder/historyOrder' }); },
-    openPopuos(type) { this.$refs.commonPopup.open(type); },
-    handleRefund(type) { this.showConfirm = false; this.openPopuos(type); this.textTip = '请联系商家进行退款！'; },
-    handlePhone(type) { this.$refs.phone.open(type); },
+    showAfterSale(type) {
+      this.showConfirm = false;
+      this.textTip = '本单使用模拟支付，没有真实扣款。如需售后，请联系商家。';
+      this.$refs.commonPopup.open(type);
+    },
+    handlePhone(type) {
+      this.$refs.commonPopup.close();
+      if (this.phone) this.$refs.phone.open(type);
+      else uni.navigateTo({ url: '/pages/customer-service/index' });
+    },
     closePopup(type) { this.$refs.phone.close(type); },
     closePopupInfo(type) { this.$refs.commonPopup.close(type); return this.getBaseData(this.orderId); },
     handlePay(id) {
@@ -103,6 +112,10 @@ export default {
       uni.redirectTo({ url: '/pages/pay/index?orderId=' + id });
     },
     change() {},
-    call() { tools.call(store.state.shopPhone); }
+    call() {
+      if (this.phone) return tools.call(this.phone);
+      this.closePopup();
+      this.handlePhone();
+    }
   }
 };

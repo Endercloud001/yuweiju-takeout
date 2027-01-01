@@ -1,3 +1,25 @@
+function cartChange(before, after) {
+  // 按行配对，同一菜品的不同口味和重复行都要分别核对。
+  const added = after.slice();
+  const removed = before.filter(item => {
+    const index = added.findIndex(next =>
+      (item.dishId ?? null) === (next.dishId ?? null) && (item.setmealId ?? null) === (next.setmealId ?? null) &&
+      (item.dishFlavor || '') === (next.dishFlavor || '') &&
+      item.number === next.number && Number(item.amount) === Number(next.amount));
+    if (index < 0) return true;
+    added.splice(index, 1);
+    return false;
+  });
+  if (!removed.length && !added.length) return '';
+  const describe = items => items.map(item => {
+    const kind = item.setmealId != null ? '套餐' : '菜品';
+    const flavor = item.dishFlavor ? '（' + item.dishFlavor + '）' : '';
+    return kind + '「' + (item.name || item.dishId || item.setmealId || '未命名') + '」' + flavor +
+      ' ×' + item.number + ' 单价￥' + Number(item.amount).toFixed(2);
+  }).join('、') || '无';
+  return '购物车已更新，请重新确认。原有' + describe(removed) + '，现在' + describe(added);
+}
+
 // Recovered from checkout module 39. Dependencies deliberately stay in the old runtime.
 export function createCheckout({ store, api, uni, tools, components }) {
   const commit = (name, value) => store.commit(name, value);
@@ -6,7 +28,7 @@ export function createCheckout({ store, api, uni, tools, components }) {
     components,
     data() {
       return {
-        platform: 'ios', cartProblem: '', pricingReady: false, orderDishPrice: 0, orderDishNumber: 0, showDisplay: false,
+        platform: 'ios', cartProblem: '', cartChange: '', pricingReady: false, orderDishPrice: 0, orderDishNumber: 0, showDisplay: false,
         psersonUrl: '../../static/btn_waiter_sel.png', nickName: '', gender: '0',
         phoneNumber: '', address: '', addressBookId: '', addressLabel: '', tagLabel: '',
         remark: '', arrivalTime: '', scrollH: 0, addressList: [], isHandlePy: false,
@@ -57,6 +79,7 @@ export function createCheckout({ store, api, uni, tools, components }) {
         const total = count ? cents + count * 100 + 200 : 0;
         if (total > 9999999999) throw { msg: '订单金额超出范围' };
         this.orderDishNumber = count;
+        if (this.status === 1) this.setTablewareCount(count);
         this.orderDishPrice = total / 100;
       },
       async refreshCart() {
@@ -79,7 +102,7 @@ export function createCheckout({ store, api, uni, tools, components }) {
         }
       },
       applyAddress(address) {
-        this.address = address.provinceName + address.cityName + address.districtName + address.detail;
+        this.address = [address.provinceName, address.cityName, address.districtName, address.detail].join('');
         this.phoneNumber = address.phone;
         this.nickName = address.consignee;
         this.gender = address.sex;
@@ -125,23 +148,23 @@ export function createCheckout({ store, api, uni, tools, components }) {
         if (this.isHandlePy) return;
         if (!this.address) { toast({ msg: '请选择收货地址' }); return false; }
         this.isHandlePy = true;
-        const displayedAmount = this.orderDishPrice;
-        const displayedQuantity = this.orderDishNumber;
+        const displayed = this.orderListDataes;
+        const ready = this.pricingReady;
+        this.cartChange = '';
         try {
           if (!await this.refreshCart()) return;
-          if (displayedAmount !== this.orderDishPrice || displayedQuantity !== this.orderDishNumber) {
-            toast({ msg: '商品价格或数量已更新，请确认后再次提交' });
+          this.cartChange = ready ? cartChange(displayed, this.orderListDataes) : '购物车已恢复，请重新确认';
+          if (this.cartChange) {
+            this.showDisplay = true;
+            toast({ msg: '购物车已更新，请确认后再次提交' });
             return;
           }
-        } finally { this.isHandlePy = false; }
-        this.isHandlePy = true;
-        const params = {
-          payMethod: 1, addressBookId: this.addressBookId, remark: this.remark,
-          estimatedDeliveryTime: null, deliveryStatus: 1,
-          tablewareStatus: this.status, tablewareNumber: this.num,
-          packAmount: this.orderDishNumber, amount: this.orderDishPrice
-        };
-        try {
+          const params = {
+            payMethod: 1, addressBookId: this.addressBookId, remark: this.remark,
+            estimatedDeliveryTime: null, deliveryStatus: 1,
+            tablewareStatus: this.status, tablewareNumber: this.num,
+            packAmount: this.orderDishNumber, amount: this.orderDishPrice
+          };
           const res = await api.submitOrderSubmit(params);
           if (res.code !== 1) { toast(res); return; }
           this.orderDishPrice = Number(res.data.orderAmount);
@@ -161,20 +184,15 @@ export function createCheckout({ store, api, uni, tools, components }) {
       touchstart() {},
       changeCont(value) { this.tableware = value; },
       handleRadio(event) { this.activeRadio = event.detail.value; },
+      setTablewareCount(count) {
+        this.num = count;
+        this.tablewareData = this.status === 1 ? '依据餐量提供（' + count + '份）' : count ? count + '份' : '无需餐具';
+      },
       handlePiker() {
         this.closePopup();
-        if (this.tableware !== '') {
-          this.num = Number(this.tableware);
-          this.status = 0;
-          if (this.tableware === '无需餐具') this.num = 0;
-          if (this.tableware === '依据餐量提供') { this.num = this.orderDishNumber; this.status = 1; }
-          // Preserve the original visible suffix, including the no-tableware label.
-          this.tablewareData = this.tableware + '份';
-        } else {
-          this.tablewareData = this.baseData[this.$refs.piker.defaultValue[0]];
-          this.status = this.activeRadio === '依据餐量提供' ? 1 : 0;
-          this.num = this.status ? this.orderDishNumber : 0;
-        }
+        const choice = this.tableware || this.activeRadio;
+        this.status = choice === '依据餐量提供' ? 1 : 0;
+        this.setTablewareCount(this.status ? this.orderDishNumber : Number(choice) || 0);
       }
     }
   };

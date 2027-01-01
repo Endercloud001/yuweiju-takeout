@@ -127,7 +127,7 @@ test('history navigation, reminder reload, transactional reorder and refusal ret
   const env = harness('HistoryOrder', { respond: options => denied ? { code: 0, msg: '拒绝' } : { code: 1, data: options.url.includes('historyOrders') ? { records: [order(974, 2)], total: 1 } : null } });
   const page = env.instance(); await hook(page, 'onLoad'); page.goDetail(974);
   assert.equal(env.store.state.addressBackUrl, '/pages/historyOrder/historyOrder'); assert.equal(env.redirects.at(-1), '/pages/details/index?orderId=974');
-  await page.handleReminder('center', 974); assert.match(env.requests.at(-2).url, /\/reminder\/974$/); assert.equal(page.recentOrdersList.length, 1); assert.match(page.textTip, /催单/);
+  await page.handleReminder('center', 974); assert.match(env.requests.at(-2).url, /\/reminder\/974$/); assert.equal(page.recentOrdersList.length, 1); assert.equal(page.textTip, '已模拟催单，商家不会收到提醒。');
   const reorderStart = env.requests.length;
   await page.oneMoreOrder(974); assert.equal(env.requests.length, reorderStart + 1); assert.match(env.requests.at(-1).url, /\/repetition\/974$/); assert.equal(env.requests.at(-1).method, 'POST'); assert.equal(env.navigation.at(-1), 3);
   const count = env.requests.length; denied = true; await page.oneMoreOrder(974); assert.equal(env.requests.length, count + 1); assert.equal(env.navigation.length, 1);
@@ -138,12 +138,25 @@ test('detail reminder/cancel/refund/phone/reorder actions preserve endpoints, po
   let denied = false;
   const env = harness('Details', { respond: options => denied ? { code: 0, msg: '拒绝' } : { code: 1, data: options.url.includes('orderDetail') ? order(974, 2) : null } });
   const page = env.instance(); await page.getBaseData(974);
-  await page.handleReminder('center', 974); assert.match(page.textTip, /催单/);
+  await page.handleReminder('center', 974); assert.equal(page.textTip, '已模拟催单，商家不会收到提醒。');
   await page.handleCancel('center', page.orderDetailsData); assert.match(env.requests.at(-1).url, /\/cancel\/974$/); assert.match(page.textTip, /已取消/);
   await page.closePopupInfo(); assert.match(env.requests.at(-1).url, /\/orderDetail\/974$/);
   const before = env.requests.length; page.handleCancel('center', order(974, 3)); assert.equal(env.requests.length, before); assert.match(page.textTip, /联系商家/);
-  page.handleRefund('center'); assert.match(page.textTip, /退款/); page.handlePhone('bottom'); assert.deepEqual(page.popups.at(-1), ['phone', 'open', 'bottom']);
-  env.store.commit('setShopPhone', '10000'); page.call(); assert.deepEqual(env.phones, ['10000']); page.closePopup();
+  page.showAfterSale('center'); assert.match(page.textTip, /模拟支付.*没有真实扣款/);
+  for (const phone of ['', '   ', null]) {
+    env.store.commit('setShopPhone', phone);
+    const previous = env.redirects.length;
+    page.handlePhone('bottom');
+    assert.deepEqual(env.redirects.slice(previous), ['/pages/customer-service/index']);
+    assert.deepEqual(env.phones, []);
+  }
+  env.store.commit('setShopPhone', ' 10000 ');
+  page.handlePhone('bottom');
+  assert.deepEqual(page.popups.at(-1), ['phone', 'open', 'bottom']);
+  assert.deepEqual(env.phones, []);
+  page.call(); assert.deepEqual(env.phones, ['10000']); page.closePopup();
+  env.store.commit('setShopPhone', '');
+  page.call(); assert.deepEqual(env.phones, ['10000']);
   const reorderStart = env.requests.length;
   await page.oneMoreOrder(974); assert.equal(env.requests.length, reorderStart + 1); assert.match(env.requests.at(-1).url, /\/repetition\/974$/); assert.equal(env.requests.at(-1).method, 'POST'); assert.equal(env.redirects.at(-1), '/pages/index/index');
   denied = true; const count = env.redirects.length; await page.oneMoreOrder(974); await page.cancel('center', order()); await page.handleReminder('center', 974); assert.equal(env.redirects.length, count); assert.ok(env.toasts.length >= 3); page.$destroy();

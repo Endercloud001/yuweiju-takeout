@@ -9,7 +9,7 @@ const repo = path.resolve(root, '..');
 function filesUnder(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? filesUnder(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
 }
-test('repeat real builds leave the other ten pages and shared assets untouched', async () => {
+test('repeat real builds leave non-target pages and shared assets untouched', async () => {
   const targets = Object.values(pages).map(page => path.join(root, path.dirname(page.target)) + path.sep);
   const protectedFiles = filesUnder(path.join(root, 'pages')).filter(file => !targets.some(target => file.startsWith(target)))
     .concat(...['common', 'components', 'uni_modules', 'node-modules'].map(dir => filesUnder(path.join(root, dir))))
@@ -18,7 +18,7 @@ test('repeat real builds leave the other ten pages and shared assets untouched',
   const first = await build(); const second = await build(); assert.deepEqual(first, second);
   for (const [file, bytes] of before) assert.ok(bytes.equals(fs.readFileSync(file)), 'changed ' + path.relative(root, file));
   const registered = JSON.parse(fs.readFileSync(path.join(root, 'app.json'))).pages;
-  assert.equal(registered.filter(page => !Object.values(pages).some(target => target.target === page)).length, 10);
+  for (const { target } of Object.values(pages)) assert.ok(registered.includes(target), target);
   for (const page of registered) for (const ext of ['js', 'json', 'wxml', 'wxss']) assert.ok(fs.existsSync(path.join(root, page + '.' + ext)));
   for (const [name, files] of Object.entries(first)) assert.deepEqual(Object.keys(files).sort(), ['js', 'json', 'wxml', 'wxss'].map(ext => path.basename(pages[name].target) + '.' + ext).sort());
 });
@@ -34,7 +34,7 @@ test('editing each saved SFC changes its generated template and page behavior', 
       'from ' + JSON.stringify(path.resolve(__dirname, '../src', file)));
     fs.writeFileSync(source, local);
     const config = { source, outDir: path.join(owned, name) }; const first = await compilePage(name, config);
-    const label = name === 'Pay' ? '支付剩余时间' : pages[name].title;
+    const label = { Pay: '支付剩余时间', Success: '返回首页' }[name] || pages[name].title;
     fs.writeFileSync(source, local.replace(label, '源码编辑探针').replace('export default page;', 'export default { ...page, data() { return { ...page.data(), textTip: "合成编辑" }; } };'));
     const changed = await compilePage(name, config); const stem = path.basename(pages[name].target);
     assert.notEqual(first[stem + '.wxml'], changed[stem + '.wxml']); assert.match(changed[stem + '.wxml'], /源码编辑探针/);
@@ -53,12 +53,22 @@ test('compiled templates resolve real components/events/refs/static assets and s
     for (const target of Object.values(config.usingComponents)) for (const ext of ['js', 'json', 'wxml', 'wxss']) assert.ok(fs.existsSync(path.join(root, target.slice(1) + '.' + ext)));
     for (const component of Object.values(env.options.components || {})) { const loaded = await component(); assert.equal(typeof loaded.default, 'object'); }
     for (const target of template.matchAll(/src="([^"{]+)"/g)) assert.ok(fs.existsSync(path.resolve(root, path.dirname(pages[name].target), target[1])));
+    assert.equal(config.navigationBarTitleText, pages[name].title);
+    if (pages[name].nativeNavigation) assert.equal(config.navigationStyle, undefined);
     if (name === 'Pay') {
-      assert.equal(config.navigationBarTitleText, '支付订单');
-      assert.equal(config.navigationStyle, undefined);
       assert.match(template, /handleSave/);
       assert.match(template, /orderDataInfo\.orderAmount/);
-    } else {
+    } else if (name === 'Success') {
+      assert.match(template, /success\.png/);
+      assert.match(template, /goOrder/);
+    } else if (name === 'My') {
+      assert.equal(config.navigationStyle, 'custom');
+      assert.equal(config.navigationBarBackgroundColor, '#6E1D20');
+      assert.match(template, /<uni-nav-bar\b/);
+      assert.match(template, /<reach-bottom\b/);
+      assert.match(template, /url="\/pages\/customer-service\/index"/);
+      assert.match(template, /url="\/pages\/ai-assistant\/index"/);
+    } else if (pages[name].components['uni-popup']) {
       assert.match(template, /data-ref="commonPopup"/); assert.match(template, /bind:__l="__l"/);
     }
     page.$options.render.call(page);

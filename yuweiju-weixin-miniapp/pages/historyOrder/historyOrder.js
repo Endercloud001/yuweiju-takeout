@@ -81,6 +81,7 @@ function legacyDependencies() {
 }
 
 // src/legacy.js
+var reminderText = "\u5DF2\u6A21\u62DF\u50AC\u5355\uFF0C\u5546\u5BB6\u4E0D\u4F1A\u6536\u5230\u63D0\u9192\u3002";
 function dependencies() {
   const deps = legacyDependencies();
   const load = wx.__webpack_require_UNI_MP_PLUGIN__;
@@ -139,10 +140,27 @@ var historical_image_default = {
   }
 };
 
+// src/order-summary.js
+var { tools } = dependencies();
+var order_summary_default = {
+  methods: {
+    numes(list) {
+      return { count: (list || []).reduce((count, item) => count + Number(item.number), 0) };
+    },
+    statusWord(status, remaining) {
+      if (status === 1) return remaining > 0 ? "\u5F85\u4ED8\u6B3E" : "\u652F\u4ED8\u65F6\u95F4\u5DF2\u5230";
+      return tools.statusWord(status);
+    },
+    getOvertime(time) {
+      return remainingMs(time);
+    }
+  }
+};
+
 // src/history.js
-var { store, api, uni, tools, components } = dependencies();
+var { store, api, uni, components } = dependencies();
 var history_default = {
-  mixins: [historical_image_default],
+  mixins: [historical_image_default, order_summary_default],
   components,
   data() {
     return {
@@ -202,16 +220,6 @@ var history_default = {
     return this.lower();
   },
   methods: {
-    numes(list) {
-      return (list || []).reduce((sum, item) => ({ count: sum.count + Number(item.number), total: sum.total + Number(item.number) * Number(item.amount) }), { count: 0, total: 0 });
-    },
-    statusWord(status, remaining) {
-      if (status === 1) return remaining > 0 ? "\u5F85\u4ED8\u6B3E" : "\u652F\u4ED8\u65F6\u95F4\u5DF2\u5230";
-      return tools.statusWord(status);
-    },
-    getOvertime(time) {
-      return remainingMs(time);
-    },
     clearExpiry() {
       if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
       this.expiryTimer = null;
@@ -325,7 +333,7 @@ var history_default = {
           accepted(yield api.reminderOrder(id));
           if (this.disposed) return;
           this.showConfirm = true;
-          this.textTip = "\u60A8\u7684\u50AC\u5355\u4FE1\u606F\u5DF2\u53D1\u51FA\uFF01";
+          this.textTip = reminderText;
           this.$refs.commonPopup.open(type);
           yield this.reload();
         } catch (error) {

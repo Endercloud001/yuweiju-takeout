@@ -101,7 +101,7 @@ test('#82 缓存属于另一单时按当前路由查询，不能支付上一单'
 test('#82 未到期时用当前登录身份和业务单号模拟支付一次', async t => {
   const app = payment(t, () => ({ code: 1 }));
   await app.open();
-  assert.match(app.screen(), /￥\s*19.*synthetic-974.*确认支付/s);
+  assert.match(app.screen(), /￥\s*19.*余味居.*synthetic-974.*模拟支付.*确认支付/s);
   app.store.commit('setToken', 'synthetic-current');
   await Promise.all([app.tap(), app.tap()]);
   assert.equal(app.requests.length, 1);
@@ -111,6 +111,104 @@ test('#82 未到期时用当前登录身份和业务单号模拟支付一次', a
   assert.equal(request.header.authentication, 'synthetic-current');
   assert.deepEqual(request.data, { orderNumber: info.orderNumber, payMethod: 1 });
   assert.deepEqual(app.redirects, ['/pages/success/index?orderId=974']);
+  assert.equal(app.timers.size, 0);
+});
+
+test('#84 明确拒绝后读回待付，恢复原倒计时，点按后再试一次', async t => {
+  const replies = [{ code: 0, msg: '模拟支付被拒绝' }, detail(1), { code: 1 }];
+  const app = payment(t, () => replies.shift());
+  await app.open();
+  await app.tap();
+  assert.deepEqual(app.toasts, ['模拟支付被拒绝']);
+  assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET']);
+  assert.match(app.screen(), /00:01.*确认支付/s);
+  assert.equal(app.timers.size, 1);
+  await app.tap();
+  assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET', 'PUT']);
+  assert.deepEqual(app.requests[2].data, app.requests[0].data);
+  assert.deepEqual(app.redirects, ['/pages/success/index?orderId=974']);
+});
+
+test('#84 支付回包丢失，核对原单失败后手动查到已付，不再支付', async t => {
+  const replies = [new Error('断网'), new Error('读取失败'), detail(2)];
+  const app = payment(t, () => replies.shift());
+  await app.open();
+  await app.tap();
+  assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET']);
+  assert.match(app.requests[1].url, /orderDetail\/974$/);
+  assert.match(app.screen(), /状态未确认.*重新查询/s);
+  await app.tap();
+  assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET', 'GET']);
+  assert.match(app.screen(), /已模拟支付.*等待商户接单.*查看详情/s);
+  assert.equal(app.timers.size, 0);
+});
+
+for (const when of ['在后台', '回到前台后']) {
+  test('#84 支付请求' + when + '返回，切回时只查原单，不提前重付', async t => {
+    let paymentRequest;
+    let status = 1;
+    const app = payment(t, request => request.method === 'PUT'
+      ? { pending: req => { paymentRequest = req; } }
+      : detail(status));
+    await app.open();
+    await app.tap();
+    hook(app.page, 'onHide');
+    if (when === '回到前台后') {
+      await hook(app.page, 'onShow');
+      await app.tap();
+      assert.equal(app.page.busy, true);
+    }
+    assert.deepEqual(app.requests.map(r => r.method), ['PUT']);
+    status = 2;
+    paymentRequest.success({ data: { code: 1 }, statusCode: 200 });
+    await flush();
+    if (when === '在后台') {
+      assert.deepEqual(app.requests.map(r => r.method), ['PUT']);
+      await hook(app.page, 'onShow');
+    }
+    assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET']);
+    assert.equal(app.page.busy, false);
+    assert.match(app.screen(), /已模拟支付.*等待商户接单.*查看详情/s);
+    assert.deepEqual(app.redirects, []);
+  });
+}
+
+test('#84 支付成功但跳转失败，留在原页核对订单并可查看详情', async t => {
+  const app = payment(t, request => request.method === 'PUT' ? { code: 1 } : detail(2));
+  const redirect = app.wx.redirectTo;
+  app.wx.redirectTo = options => options.fail?.({ errMsg: 'redirectTo:fail' });
+  await app.open();
+  await app.tap();
+  assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET']);
+  assert.equal(app.page.busy, false);
+  assert.match(app.screen(), /已模拟支付.*等待商户接单.*查看详情/s);
+  app.wx.redirectTo = redirect;
+  await app.tap();
+  assert.deepEqual(app.redirects, ['/pages/details/index?orderId=974']);
+  assert.equal(app.requests.length, 2);
+});
+
+test('#84 切回后支付被拒绝，读回待付才恢复倒计时，离开页面后不跳转', async t => {
+  let paymentRequest;
+  const app = payment(t, request => request.method === 'PUT'
+    ? { pending: req => { paymentRequest = req; } }
+    : detail(1));
+  await app.open();
+  await app.tap();
+  hook(app.page, 'onHide');
+  await hook(app.page, 'onShow');
+  assert.match(app.screen(), /支付中/);
+  paymentRequest.success({ data: { code: 0, msg: '模拟支付被拒绝' }, statusCode: 200 });
+  await flush();
+  assert.deepEqual(app.toasts, ['模拟支付被拒绝']);
+  assert.match(app.screen(), /00:01.*确认支付/s);
+  assert.equal(app.timers.size, 1);
+  await app.tap();
+  hook(app.page, 'onUnload');
+  paymentRequest.success({ data: { code: 1 }, statusCode: 200 });
+  await flush();
+  assert.deepEqual(app.requests.map(r => r.method), ['PUT', 'GET', 'PUT']);
+  assert.deepEqual(app.redirects, []);
   assert.equal(app.timers.size, 0);
 });
 

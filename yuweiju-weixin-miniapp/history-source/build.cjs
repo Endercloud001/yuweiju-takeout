@@ -8,7 +8,10 @@ const pages = {
     components: { 'uni-nav-bar': '/components/uni-nav-bar/uni-nav-bar', 'uni-popup': '/uni_modules/uni-popup/components/uni-popup/uni-popup', empty: '/components/empty/empty' } },
   Details: { target: 'pages/details/index', scope: '54d3589c', title: '订单详情',
     components: { 'uni-nav-bar': '/components/uni-nav-bar/uni-nav-bar', 'uni-popup': '/uni_modules/uni-popup/components/uni-popup/uni-popup', 'uni-list-item': '/node-modules/@dcloudio/uni-ui/lib/uni-list-item/uni-list-item' } },
-  Pay: { target: 'pages/pay/index', scope: '32f2f1fc', title: '支付订单', nativeNavigation: true, components: {} }
+  Pay: { target: 'pages/pay/index', scope: '32f2f1fc', title: '支付订单', nativeNavigation: true, components: {} },
+  Success: { target: 'pages/success/index', scope: '6fde291d', title: '支付结果', nativeNavigation: true, components: {} },
+  My: { target: 'pages/my/my', scope: '0be17cc6', title: '个人中心', navigationBarBackgroundColor: '#6E1D20',
+    components: { 'uni-nav-bar': '/components/uni-nav-bar/uni-nav-bar', 'reach-bottom': '/components/reach-bottom/reach-bottom' } }
 };
 async function compilePage(name, { source = path.join(__dirname, 'src', name + '.vue'), outDir } = {}) {
   const config = pages[name]; if (!config) throw new Error('Unknown history page');
@@ -25,7 +28,7 @@ async function compilePage(name, { source = path.join(__dirname, 'src', name + '
     `var page = load(11).default(module.exports.default, render, staticRenderFns, false, null, '${config.scope}', null, false).exports;\n` +
     `load(1).createPage(page);\n`;
   const pageConfig = { navigationStyle: config.nativeNavigation ? undefined : 'custom', navigationBarTitleText: config.title, enablePullDownRefresh: false,
-    navigationBarBackgroundColor: '#333333', usingComponents: config.components };
+    navigationBarBackgroundColor: config.navigationBarBackgroundColor || '#333333', usingComponents: config.components };
   const stem = path.basename(config.target);
   const files = { [stem + '.js']: entry, [stem + '.wxml']: result.template + '\n',
     [stem + '.wxss']: sfc.styles.map(style => style.content.replace(/^\r?\n/, '').replace(/\r?\n$/, '')).join('\n'),
@@ -40,5 +43,5 @@ async function build() { const output = {}; for (const name of Object.keys(pages
 module.exports = { compilePage, build, pages };
 if (require.main === module) {
   if (process.argv.length > 2) throw new Error('Build takes no arguments');
-  build().then(() => console.log('Compiled HistoryOrder.vue, Details.vue and Pay.vue (twelve page files only)')).catch(error => { console.error(error); process.exitCode = 1; });
+  build().then(() => console.log('Compiled: ' + Object.keys(pages).join(', '))).catch(error => { console.error(error); process.exitCode = 1; });
 }

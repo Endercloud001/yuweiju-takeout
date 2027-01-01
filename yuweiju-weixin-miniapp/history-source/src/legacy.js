@@ -1,5 +1,6 @@
 // Reuse the merged checkout runtime bridge and authenticated API; no vendor copy.
 import { legacyDependencies } from '../../checkout-source/src/legacy.js';
+export const reminderText = '已模拟催单，商家不会收到提醒。';
 export function dependencies() {
   const deps = legacyDependencies();
   const load = wx.__webpack_require_UNI_MP_PLUGIN__;

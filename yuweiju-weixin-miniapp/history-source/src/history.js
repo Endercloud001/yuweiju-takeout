@@ -1,9 +1,10 @@
-import { dependencies, accepted, failure } from './legacy.js';
+import { dependencies, accepted, failure, reminderText } from './legacy.js';
 import { remainingMs } from './payment-time.js';
 import historicalImage from './historical-image.js';
-const { store, api, uni, tools, components } = dependencies();
+import orderSummary from './order-summary.js';
+const { store, api, uni, components } = dependencies();
 export default {
-  mixins: [historicalImage],
+  mixins: [historicalImage, orderSummary],
   components,
   data() {
     return { recentOrdersList: [], pageInfo: { page: 1, pageSize: 10, total: 0 },
@@ -26,12 +27,6 @@ export default {
   onPullDownRefresh() { return this.reload().finally(() => uni.stopPullDownRefresh()); },
   onReachBottom() { return this.lower(); },
   methods: {
-    numes(list) { return (list || []).reduce((sum, item) => ({ count: sum.count + Number(item.number), total: sum.total + Number(item.number) * Number(item.amount) }), { count: 0, total: 0 }); },
-    statusWord(status, remaining) {
-      if (status === 1) return remaining > 0 ? '待付款' : '支付时间已到';
-      return tools.statusWord(status);
-    },
-    getOvertime(time) { return remainingMs(time); },
     clearExpiry() {
       if (this.expiryTimer !== null) clearTimeout(this.expiryTimer);
       this.expiryTimer = null;
@@ -110,7 +105,7 @@ export default {
       try {
         accepted(await api.reminderOrder(id));
         if (this.disposed) return;
-        this.showConfirm = true; this.textTip = '您的催单信息已发出！'; this.$refs.commonPopup.open(type);
+        this.showConfirm = true; this.textTip = reminderText; this.$refs.commonPopup.open(type);
         await this.reload();
       } catch (error) { if (!this.disposed) failure(uni, error); }
     },

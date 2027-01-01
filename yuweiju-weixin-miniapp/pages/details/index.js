@@ -81,6 +81,7 @@ function legacyDependencies() {
 }
 
 // src/legacy.js
+var reminderText = "\u5DF2\u6A21\u62DF\u50AC\u5355\uFF0C\u5546\u5BB6\u4E0D\u4F1A\u6536\u5230\u63D0\u9192\u3002";
 function dependencies() {
   const deps = legacyDependencies();
   const load = wx.__webpack_require_UNI_MP_PLUGIN__;
@@ -182,7 +183,7 @@ var details_default = {
       return this.orderDetailsData.orderDetailList;
     },
     phone() {
-      return store.state.shopPhone;
+      return String(store.state.shopPhone || "").trim();
     },
     orderDataes() {
       return this.showDisplay ? this.orderListDataes : this.orderListDataes.slice(0, 2);
@@ -277,7 +278,7 @@ var details_default = {
           accepted(yield api.reminderOrder(id));
           if (this.disposed) return;
           this.showConfirm = true;
-          this.textTip = "\u60A8\u7684\u50AC\u5355\u4FE1\u606F\u5DF2\u53D1\u51FA\uFF01";
+          this.textTip = reminderText;
           this.$refs.commonPopup.open(type);
           this.orderId = id;
         } catch (error) {
@@ -303,8 +304,8 @@ var details_default = {
     handleCancel(type, obj) {
       if (obj.status === 1 || obj.status === 2) return this.cancel(type, obj);
       this.showConfirm = false;
+      this.textTip = "\u5546\u5BB6\u5DF2\u63A5\u5355\uFF0C\u5982\u9700\u53D6\u6D88\uFF0C\u8BF7\u8054\u7CFB\u5546\u5BB6\u3002";
       this.$refs.commonPopup.open(type);
-      this.textTip = "\u8BF7\u8054\u7CFB\u5546\u5BB6\u8FDB\u884C\u53D6\u6D88\uFF01";
     },
     oneMoreOrder(id) {
       return __async(this, null, function* () {
@@ -331,16 +332,15 @@ var details_default = {
     goBack() {
       uni.redirectTo({ url: "/pages/historyOrder/historyOrder" });
     },
-    openPopuos(type) {
+    showAfterSale(type) {
+      this.showConfirm = false;
+      this.textTip = "\u672C\u5355\u4F7F\u7528\u6A21\u62DF\u652F\u4ED8\uFF0C\u6CA1\u6709\u771F\u5B9E\u6263\u6B3E\u3002\u5982\u9700\u552E\u540E\uFF0C\u8BF7\u8054\u7CFB\u5546\u5BB6\u3002";
       this.$refs.commonPopup.open(type);
     },
-    handleRefund(type) {
-      this.showConfirm = false;
-      this.openPopuos(type);
-      this.textTip = "\u8BF7\u8054\u7CFB\u5546\u5BB6\u8FDB\u884C\u9000\u6B3E\uFF01";
-    },
     handlePhone(type) {
-      this.$refs.phone.open(type);
+      this.$refs.commonPopup.close();
+      if (this.phone) this.$refs.phone.open(type);
+      else uni.navigateTo({ url: "/pages/customer-service/index" });
     },
     closePopup(type) {
       this.$refs.phone.close(type);
@@ -359,7 +359,9 @@ var details_default = {
     change() {
     },
     call() {
-      tools.call(store.state.shopPhone);
+      if (this.phone) return tools.call(this.phone);
+      this.closePopup();
+      this.handlePhone();
     }
   }
 };

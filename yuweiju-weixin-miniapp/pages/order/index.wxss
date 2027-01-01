@@ -1,4 +1,11 @@
 @charset "UTF-8";
+.cart-change.data-v-0ca91b30 {
+  padding: 16rpx;
+  line-height: 1.6;
+  color: #6e1d20;
+  background: #fff5ed;
+  font-size: 26rpx;
+}
 /**
  * 这里是uni-app内置的常用样式变量
  *
