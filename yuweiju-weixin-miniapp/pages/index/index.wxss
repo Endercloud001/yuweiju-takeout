@@ -866,6 +866,17 @@
 .businessStatus.close.data-v-57280228 {
   background: #999;
 }
+.businessStatus.shop-retry.data-v-57280228 {
+  width: auto;
+  padding: 0 10rpx;
+}
+.shop-login.data-v-57280228 {
+  margin: 260rpx auto 0;
+  background: #ffc200;
+  color: #333;
+  border-radius: 44rpx;
+  font-size: 30rpx;
+}
 .class-item.data-v-57280228 {
   margin-bottom: 30rpx;
   background-color: #fff;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
@@ -14,6 +14,7 @@ import passwordTitleIconUrl from '../assets/reference_images/image10.png?url'
 import dialogDividerUrl from '../assets/reference_images/image29.png?url'
 import orderBgUrl from '../assets/reference_images/image16.png?url'
 import { employeeEditPassword } from '../api/modules/employee'
+import { ApiError } from '../api/http'
 import { getShopStatus, setShopStatus, type ShopStatus } from '../api/modules/shop'
 import {
   ArrowDown,
@@ -43,11 +44,15 @@ const shopDialogBgCss = computed(() => `url(${shopDialogBgUrl})`)
 const dialogDividerBgCss = computed(() => `url(${dialogDividerUrl})`)
 const orderBgCss = computed(() => `url(${orderBgUrl})`)
 
-const shopStatus = ref<ShopStatus>(1)
+const shopStatus = ref<ShopStatus | null>(null)
 const shopStatusLoading = ref(false)
 const shopDialogVisible = ref(false)
 const shopStatusDraft = ref<ShopStatus>(1)
-const shopStatusLabel = computed(() => (shopStatus.value === 1 ? '营业中' : '打烊中'))
+const shopStatusLabel = computed(() => {
+  if (shopStatus.value === null) return shopStatusLoading.value ? '正在确认' : '状态未知，点击重试'
+  return shopStatus.value === 1 ? '营业中' : '打烊中'
+})
+let disposed = false
 
 const passwordDialogVisible = ref(false)
 const passwordSubmitting = ref(false)
@@ -82,37 +87,53 @@ async function handleLogout() {
   await router.replace('/login')
 }
 
-async function fetchShopStatus() {
+async function syncShopStatus(target?: ShopStatus) {
+  if (disposed || shopStatusLoading.value) return
   shopStatusLoading.value = true
+  shopStatus.value = null
+  let writeError = ''
   try {
-    const res = await getShopStatus()
-    shopStatus.value = res.data
-  } catch (e) {
-    const message = e instanceof Error ? e.message : '获取营业状态失败'
-    ElMessage.error(message)
+    if (target !== undefined) {
+      try {
+        await setShopStatus(target)
+      } catch (error) {
+        writeError = error instanceof ApiError ? error.message : '保存结果未确认'
+      }
+      if (disposed) return
+    }
+    // 开发环境的 PUT 也会返回成功，店铺状态只能从 GET 确认。
+    const { data } = await getShopStatus()
+    if (disposed) return
+    if (data !== 0 && data !== 1) throw new Error('营业状态无效')
+    shopStatus.value = data
+    shopStatusDraft.value = data
+    if (target === undefined) return
+    if (writeError) ElMessage.warning(writeError + '，当前' + shopStatusLabel.value)
+    else if (data === target) ElMessage.success('营业状态已更新')
+    else if (data === 1) ElMessage.warning('打烊未生效，当前营业中。开发环境固定营业。')
+    else ElMessage.warning('营业未生效，当前打烊中。')
+  } catch {
+    if (!disposed) ElMessage.error('未能确认营业状态，请点击状态按钮重试')
   } finally {
-    shopStatusLoading.value = false
+    if (!disposed) shopStatusLoading.value = false
   }
 }
 
 function openShopDialog() {
+  if (shopStatusLoading.value) return
+  if (shopStatus.value === null) return syncShopStatus()
   shopStatusDraft.value = shopStatus.value
   shopDialogVisible.value = true
 }
 
-async function saveShopStatus() {
-  shopStatusLoading.value = true
-  try {
-    await setShopStatus(shopStatusDraft.value)
-    shopStatus.value = shopStatusDraft.value
-    shopDialogVisible.value = false
-    ElMessage.success('营业状态已更新')
-  } catch (e) {
-    const message = e instanceof Error ? e.message : '设置营业状态失败'
-    ElMessage.error(message)
-  } finally {
-    shopStatusLoading.value = false
-  }
+function saveShopStatus() {
+  if (!shopDialogVisible.value || shopStatus.value === null) return
+  shopDialogVisible.value = false
+  if (shopStatusDraft.value !== shopStatus.value) return syncShopStatus(shopStatusDraft.value)
+}
+
+function refreshOnReturn() {
+  if (document.visibilityState === 'visible' && !shopDialogVisible.value) syncShopStatus()
 }
 
 function resetPasswordForm() {
@@ -165,7 +186,12 @@ function getMenuIcon(path: string) {
 }
 
 onMounted(() => {
-  fetchShopStatus()
+  syncShopStatus()
+  document.addEventListener('visibilitychange', refreshOnReturn)
+})
+onBeforeUnmount(() => {
+  disposed = true
+  document.removeEventListener('visibilitychange', refreshOnReturn)
 })
 </script>
 
@@ -190,8 +216,8 @@ onMounted(() => {
               :loading="shopStatusLoading"
               @click="openShopDialog"
             >
-              <span class="shop-status-dot" :data-status="shopStatus"></span>
-              <span class="shop-status-text">{{ shopStatusLabel }}</span>
+              <span class="shop-status-dot" :data-status="shopStatus ?? 'unknown'"></span>
+              <span class="shop-status-text" aria-live="polite">{{ shopStatusLabel }}</span>
               <el-icon class="shop-status-gear"><Setting /></el-icon>
             </el-button>
 
@@ -283,7 +309,7 @@ onMounted(() => {
     </el-container>
 
     <el-dialog v-model="shopDialogVisible" width="540px" class="shop-dialog" :show-close="false">
-      <template #title>
+      <template #header>
         <div class="dialog-title-row">
           <div class="dialog-title">
             <img class="dialog-title-icon" :src="dialogTitleIconUrl" alt="" />
@@ -304,18 +330,18 @@ onMounted(() => {
       <div class="shop-dialog-body">
         <el-radio-group v-model="shopStatusDraft" class="status-group">
           <label class="status-card" :data-active="shopStatusDraft === 1">
-            <el-radio :label="1" class="status-radio"></el-radio>
+            <el-radio :value="1" aria-label="营业中" class="status-radio"></el-radio>
             <div class="status-body">
               <div class="status-title">营业中</div>
-              <div class="status-desc">当前餐厅处于营业状态，自动接收任何订单，可点击打烊进入店铺打烊状态。</div>
+              <div class="status-desc">营业时顾客可以提交新订单。</div>
             </div>
           </label>
           <label class="status-card" :data-active="shopStatusDraft === 0">
-            <el-radio :label="0" class="status-radio"></el-radio>
+            <el-radio :value="0" aria-label="打烊中" class="status-radio"></el-radio>
             <div class="status-body">
               <div class="status-title">打烊中</div>
               <div class="status-desc">
-                当前餐厅处于打烊状态，仅接受营业时间内的预定订单，可点击营业中手动恢复营业状态。
+                打烊后暂停新单，已有订单仍可处理。
               </div>
             </div>
           </label>
@@ -630,6 +656,9 @@ onMounted(() => {
   display: inline-block;
   margin-right: 8px;
   box-shadow: 0 0 0 2px rgba(14, 16, 27, 0.18);
+  background: #b0b0b0;
+}
+.shop-status-dot[data-status='1'] {
   background: rgba(94, 164, 128, 0.95);
 }
 .shop-status-dot[data-status='0'] {

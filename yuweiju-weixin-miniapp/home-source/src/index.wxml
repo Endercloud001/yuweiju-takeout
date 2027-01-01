@@ -15,25 +15,18 @@
 <block wx:if="{{shopStatus===1}}">
 <view class="businessStatus data-v-57280228">营业中</view>
 </block>
-<block wx:else>
-<view class="businessStatus close data-v-57280228">休息中</view>
+<block wx:if="{{shopStatus===0}}">
+<view class="businessStatus close data-v-57280228">已打烊</view>
+</block>
+<block wx:if="{{shopStatus===null}}">
+<view class="businessStatus close shop-retry data-v-57280228" data-event-opts="{{[['tap',[['getShopInfo']]]]}}" bindtap="__e">{{shopLoading?'查询中':'状态未知，重试'}}</view>
 </block>
 </view>
 <view class="right_details data-v-57280228">
 <view class="details_flex data-v-57280228">
-<image class="top_icon data-v-57280228" src="../../static/distance.png">
-</image>
-<text class="icon_text data-v-57280228">距离1.5km</text>
-</view>
-<view class="details_flex data-v-57280228">
-<image class="top_icon data-v-57280228" src="../../static/money.png">
-</image>
-<text class="icon_text data-v-57280228">配送费2元</text>
-</view>
-<view class="details_flex test data-v-57280228">
 <image class="top_icon data-v-57280228" src="../../static/time.png">
 </image>
-<text class="icon_text data-v-57280228">预计时长12min</text>
+<text class="icon_text data-v-57280228">结算时查看预计送达时间和配送费</text>
 </view>
 </view>
 </view>
@@ -54,6 +47,10 @@
 </view>
 </view>
 </view>
+<block wx:if="{{loginRequired}}">
+<button class="shop-login data-v-57280228" data-event-opts="{{[['tap',[['signIn']]]]}}" bindtap="__e" disabled="{{signingIn}}">{{signingIn?'登录中…':'微信登录后点餐'}}</button>
+</block>
+<block wx:else>
 <view class="restaurant_menu_list data-v-57280228">
 <view class="type_list data-v-57280228">
 <scroll-view class="u-tab-view menu-scroll-view data-v-57280228" scroll-y="{{true}}" scroll-with-animation="{{true}}" scroll-top="{{scrollTop+100}}" scroll-into-view="{{itemId}}">
@@ -139,6 +136,7 @@
 </view>
 <view data-event-opts="{{[['tap',[['goOrder']]]]}}" class="order_but data-v-57280228" bindtap="__e">{{cartInvalid?'请先移除失效商品':'去结算'}}</view>
 </view>
+</block>
 </block>
 <view hidden="{{!(openMoreNormPop)}}" class="pop_mask  data-v-57280228">
 <view class="more_norm_pop data-v-57280228">
@@ -306,10 +304,5 @@
 </view>
 <phone vue-id="8dd740cc-2" phoneData="{{phoneData}}" data-ref="phone" data-event-opts="{{[['^closePopup',[['closePopup']]]]}}" bind:closePopup="__e" class="data-v-57280228 vue-ref" bind:__l="__l">
 </phone>
-<block wx:if="{{shopStatus===0}}">
-<view class="colseShop data-v-57280228">
-<view class="shop data-v-57280228">本店已打样</view>
-</view>
-</block>
 </view>
 </view>
