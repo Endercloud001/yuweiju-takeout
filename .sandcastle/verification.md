@@ -39,9 +39,10 @@ PowerShell 手动读取中文日志用 `Get-Content -LiteralPath <路径> -Encod
 
 | 检查 | 入口与结果 |
 | --- | --- |
-| runtime 类型与 policy | 上述 `checks.example.json` 第一组；复用根 package scripts |
-| 后端 Maven 全部普通测试/package | 配置第二组；隔离快照的新 Maven 缓存，不用 skipTests |
-| 管理端 lint/typecheck/test/test:refimg/build | 配置第三组；Linux 非 root 运行行为测试 |
+| 小程序手写页与组件 | `node --test yuweiju-weixin-miniapp/tests/*.test.cjs` |
+| runtime 类型与 policy | 复用根目录的 npm scripts |
+| 后端 Maven 全部普通测试/package | 使用隔离快照的 Maven 缓存，运行完整测试 |
+| 管理端 lint/typecheck/test/test:refimg/build | 在 Linux 下使用非 root 用户运行行为测试 |
 | Git guard | Ubuntu 宿主实际 checkout 执行 `python3 .sandcastle/verify-git-guard.py`；`.scratch/git-guard-verification` 保留 verdict 和停机证据 |
 | orchestration lifecycle | 宿主安装根依赖后执行 `npm run check:lifecycle`，见根 package scripts；`.scratch/lifecycle-verification` 保留结果 |
 | 隔离全栈、训练、微信及业务探针 | 按 [environment](environment/README.md) 选择对应 verifier/脚本；需要任务专属服务及授权，普通检查配置不自动启动 |

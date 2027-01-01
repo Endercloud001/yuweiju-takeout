@@ -1,9 +1,9 @@
 <view class="cs-page">
   <view class="cs-header">
     <view class="cs-title">客服消息</view>
-    <view class="cs-status {{wsConnected ? 'online' : 'offline'}}">
+    <view class="cs-status {{wsConnected ? 'online' : 'offline'}}" bindtap="retrySession">
       <text class="cs-status-dot"></text>
-      <text class="cs-status-text">{{wsConnected ? '已连接' : '连接中'}}</text>
+      <text class="cs-status-text">{{wsConnected ? '已连接' : canRetry ? '点击重连' : '连接中'}}</text>
     </view>
   </view>
 
