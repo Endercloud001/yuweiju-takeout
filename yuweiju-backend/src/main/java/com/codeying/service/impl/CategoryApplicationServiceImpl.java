@@ -64,7 +64,8 @@ public class CategoryApplicationServiceImpl implements CategoryApplicationServic
     @Transactional
     public void update(Long adminId, CategoryDTO body) {
         if (adminId == null || body == null || body.getId() == null) throw new CategoryBusinessException("参数错误");
-        Category exists = categoryService.getById(body.getId());
+        // 先等商品保存事务提交，再建立查询关联数量的读视图。
+        Category exists = categoryService.findByIdForUpdate(body.getId());
         if (exists == null) throw new CategoryBusinessException("分类不存在");
         Category update = new Category();
         update.setId(body.getId());
@@ -72,6 +73,11 @@ public class CategoryApplicationServiceImpl implements CategoryApplicationServic
         if (body.getSort() != null) update.setSort(body.getSort());
         if (body.getType() != null) {
             if (!isValidType(body.getType())) throw new CategoryBusinessException("参数错误");
+            if (!body.getType().equals(exists.getType())
+                    && (dishService.countByCategory(body.getId()) > 0
+                    || setmealService.countByCategory(body.getId()) > 0)) {
+                throw new CategoryBusinessException("当前分类下存在菜品或套餐，无法修改类型");
+            }
             update.setType(body.getType());
         }
         update.setUpdateTime(new Date());
@@ -100,16 +106,14 @@ public class CategoryApplicationServiceImpl implements CategoryApplicationServic
     @Transactional
     public void delete(Long adminId, Long id) {
         if (adminId == null || id == null) throw new CategoryBusinessException("参数错误");
-        Category category = categoryService.getById(id);
+        Category category = categoryService.findByIdForUpdate(id);
         if (category == null) throw new CategoryBusinessException("分类不存在");
-        if (Integer.valueOf(1).equals(category.getType())) {
-            if (dishService.countByCategory(id) > 0) {
-                throw new CategoryBusinessException("当前分类下存在菜品，无法删除");
-            }
-        } else if (Integer.valueOf(2).equals(category.getType())) {
-            if (setmealService.countByCategory(id) > 0) {
-                throw new CategoryBusinessException("当前分类下存在套餐，无法删除");
-            }
+        // 历史关联与分类类型可能不一致，删除时同时检查两类商品。
+        if (dishService.countByCategory(id) > 0) {
+            throw new CategoryBusinessException("当前分类下存在菜品，无法删除");
+        }
+        if (setmealService.countByCategory(id) > 0) {
+            throw new CategoryBusinessException("当前分类下存在套餐，无法删除");
         }
         categoryService.removeById(id);
     }

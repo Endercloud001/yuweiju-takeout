@@ -23,6 +23,16 @@ public class CategoryServiceImpl extends ServiceImpl<CategoryMapper, Category> i
     }
 
     @Override
+    public Category findByIdForUpdate(Long id) {
+        return catalogMapper.findByIdForUpdate(id);
+    }
+
+    @Override
+    public Category findByIdForShare(Long id) {
+        return catalogMapper.findByIdForShare(id);
+    }
+
+    @Override
     public List<Category> listByType(Integer type) {
         return catalogMapper.listByType(type);
     }

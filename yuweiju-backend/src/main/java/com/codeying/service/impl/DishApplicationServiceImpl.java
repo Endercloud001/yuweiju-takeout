@@ -199,7 +199,7 @@ public class DishApplicationServiceImpl implements DishApplicationService {
                 || price.stripTrailingZeros().scale() > 2) {
             throw new DishBusinessException("金额必须为0到99999999.99且最多两位有效小数");
         }
-        Category category = categoryId == null ? null : categoryService.getById(categoryId);
+        Category category = categoryId == null ? null : categoryService.findByIdForShare(categoryId);
         if (category == null || !Integer.valueOf(1).equals(category.getType())) {
             throw new DishBusinessException("请选择有效的菜品分类");
         }
